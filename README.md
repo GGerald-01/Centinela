@@ -5,6 +5,9 @@ Pegas el link de una página y Centinela revisa de forma **pasiva** (sin atacar)
 - **Panel admin:** lista de tareas por prioridad, con la evidencia, los pasos para arreglar cada cosa (código para Apache, Nginx y WordPress), una casilla para marcar lo arreglado y notas.
 - **Informe para el cliente:** documento en lenguaje simple con nota de la A a la F, resumen, problemas por prioridad y lo que está bien. Se descarga como PDF.
 - **Comparación:** si vuelves a analizar la misma página, te muestra qué se resolvió y qué es nuevo.
+- **Análisis en vivo:** las 11 revisiones se ven avanzar una a una y los problemas aparecen a medida que se encuentran.
+- **Soluciones según la plataforma:** detecta Next.js, Vercel, Netlify, Apache/cPanel, Nginx, IIS, Cloudflare, Wix, Shopify, etc. Entrega el código para esa plataforma y un "arreglo combinado" que resuelve varias fallas con un solo cambio.
+- **Verificar correo al instante:** botón para volver a revisar SPF y DMARC sin repetir todo el análisis.
 
 ## Qué revisa
 

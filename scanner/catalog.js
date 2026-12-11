@@ -97,7 +97,7 @@ const catalog = {
     cat: C.headers, sev: 'baja', effort: 'bajo',
     title: 'El servidor revela su software y versión',
     client: 'Le facilita a un atacante saber qué fallas conocidas probar.',
-    fix: 'Apache: `ServerTokens Prod` y `ServerSignature Off`.\nNginx: `server_tokens off;`\nPHP: en php.ini `expose_php = Off` (quita X-Powered-By).',
+    fix: 'Apache: `ServerTokens Prod` y `ServerSignature Off`.\nNginx: `server_tokens off;`\nPHP: en php.ini `expose_php = Off` (quita X-Powered-By).\nNext.js: `poweredByHeader: false` en next.config.js.\nExpress: `app.disable(\'x-powered-by\')`.',
   },
   php_eol: {
     cat: C.outdated, sev: 'alta', effort: 'medio',

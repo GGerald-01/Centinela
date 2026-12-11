@@ -3,7 +3,8 @@ const express = require('express');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { scan } = require('./scanner');
+const { scan, checkEmail, summarize, mkFinding } = require('./scanner');
+const { applyPlatform } = require('./scanner/platforms');
 
 const PORT = process.env.PORT || 3000;
 const PASSWORD = process.env.APP_PASSWORD;
@@ -60,14 +61,21 @@ const save = (s) => fs.writeFileSync(file(s.id), JSON.stringify(s));
 
 // ---------- Cola ----------
 const queue = []; let running = 0; const MAX = 2;
+const slim = (f) => ({ id: f.id, key: f.key, sev: f.sev, title: f.title, cat: f.cat });
 function pump() {
   while (running < MAX && queue.length) {
     const s = queue.shift(); running++;
-    s.status = 'running'; s.progress = ['Iniciando análisis']; save(s);
-    scan(s.target, (msg) => { s.progress.push(msg); save(s); })
+    s.status = 'running'; s.startedAt = new Date().toISOString(); s.progress = ['Iniciando análisis']; save(s);
+    let last = 0, timer = null;
+    const flush = () => { timer = null; last = Date.now(); save(s); };
+    scan(s.target, ({ steps, findings }) => {
+      s.live = { steps, findings: findings.map(slim) };
+      const run = steps.find(x => x.status === 'running'); if (run) s.progress = [run.label];
+      if (Date.now() - last > 400) flush(); else if (!timer) timer = setTimeout(flush, 400);
+    })
       .then(r => { Object.assign(s, { status: 'done', result: r }); })
       .catch(e => { Object.assign(s, { status: 'error', error: e.message }); })
-      .finally(() => { s.finishedAt = new Date().toISOString(); save(s); running--; pump(); });
+      .finally(() => { clearTimeout(timer); s.finishedAt = new Date().toISOString(); delete s.live; save(s); running--; pump(); });
   }
 }
 
@@ -88,7 +96,8 @@ app.get('/api/scans', (req, res) => {
   const items = fs.readdirSync(path.join(DATA, 'scans')).filter(f => f.endsWith('.json')).map(f => {
     try { const s = JSON.parse(fs.readFileSync(path.join(DATA, 'scans', f), 'utf8'));
       return { id: s.id, target: s.target, client: s.client, status: s.status, createdAt: s.createdAt, score: s.result?.score, grade: s.result?.grade, counts: s.result?.counts,
-        fixed: Object.values(s.checklist || {}).filter(Boolean).length, toFix: s.result ? s.result.findings.filter(f => !['ok', 'info'].includes(f.sev)).length : 0 };
+        fixed: (s.result ? s.result.findings.filter(f => !['ok', 'info'].includes(f.sev) && s.checklist?.[f.key]).length : 0) + (s.resolved || []).length,
+        toFix: (s.result ? s.result.findings.filter(f => !['ok', 'info'].includes(f.sev)).length : 0) + (s.resolved || []).length };
     } catch { return null; }
   }).filter(Boolean).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   res.json(items);
@@ -103,6 +112,29 @@ app.patch('/api/scans/:id', (req, res) => {
   if (typeof req.body.client === 'string') s.client = req.body.client.slice(0, 120);
   if (req.body.adminNotes && typeof req.body.adminNotes === 'object') { s.adminNotes = s.adminNotes || {}; for (const [k, v] of Object.entries(req.body.adminNotes)) s.adminNotes[String(k).slice(0, 20)] = String(v).slice(0, 1000); }
   save(s); res.json({ ok: true });
+});
+
+// Re-verificar solo SPF/DMARC (sin repetir todo el análisis)
+const EMAIL = ['no_spf', 'spf_weak', 'no_dmarc', 'dmarc_none', 'email_ok'];
+app.post('/api/scans/:id/recheck-email', async (req, res) => {
+  const s = load(req.params.id); if (!s?.result) return res.status(404).json({ error: 'No existe' });
+  const R = s.result;
+  if (require('net').isIP(R.root)) return res.status(400).json({ error: 'No aplica para direcciones IP' });
+  const fresh = [];
+  let prov;
+  try { prov = await checkEmail(R.root, (id, extra) => fresh.push(mkFinding(id, extra))); }
+  catch (e) { return res.status(500).json({ error: 'No se pudo consultar el DNS: ' + e.message }); }
+  const before = R.findings.filter(f => EMAIL.includes(f.id));
+  for (const f of fresh) { const old = before.find(b => b.id === f.id); if (old) f.key = old.key; }
+  const resolved = before.filter(f => !['ok', 'info'].includes(f.sev) && !fresh.some(n => n.id === f.id));
+  applyPlatform(fresh, R.platform, prov);
+  R.findings = R.findings.filter(f => !EMAIL.includes(f.id)).concat(fresh);
+  R.dnsProvider = prov;
+  Object.assign(R, summarize(R.findings));
+  s.resolved = s.resolved || [];
+  for (const f of resolved) { s.resolved.push({ id: f.id, key: f.key, title: f.title, sev: f.sev, cat: f.cat, at: new Date().toISOString() }); delete s.checklist[f.key]; }
+  save(s);
+  res.json({ resolved: resolved.map(f => f.title), pending: fresh.filter(f => !['ok', 'info'].includes(f.sev)).map(f => f.title) });
 });
 
 app.delete('/api/scans/:id', (req, res) => { try { fs.unlinkSync(file(req.params.id)); } catch {} res.json({ ok: true }); });

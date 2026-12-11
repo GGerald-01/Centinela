@@ -1,9 +1,65 @@
 // Motor de análisis pasivo de seguridad web.
 const dns = require('dns').promises;
 const cheerio = require('cheerio');
-const crypto = require('crypto');
 const { safeFetch, tlsInfo, pool } = require('./net');
 const { catalog } = require('./catalog');
+const { detectPlatform, applyPlatform, dnsProvider } = require('./platforms');
+
+const STEPS = [
+  { id: 'conexion', label: 'Conexión con la página', desc: 'Que la página responda y qué tecnología usa' },
+  { id: 'https', label: 'HTTPS y certificado', desc: 'Candado, validez y vencimiento del certificado' },
+  { id: 'cabeceras', label: 'Cabeceras y cookies', desc: 'Protecciones que el servidor envía al navegador' },
+  { id: 'malware', label: 'Malware y código sospechoso', desc: 'Iframes ocultos, código ofuscado, spam, mineros' },
+  { id: 'archivos', label: 'Archivos sensibles', desc: 'Contraseñas, respaldos y registros expuestos' },
+  { id: 'accesos', label: 'Logins y paneles', desc: 'Paneles de administración y protección de acceso' },
+  { id: 'wordpress', label: 'WordPress, plugins y tema', desc: 'Versiones desactualizadas o abandonadas' },
+  { id: 'correo', label: 'Correo del dominio', desc: 'SPF y DMARC contra correos falsos' },
+  { id: 'subdominios', label: 'Subdominios', desc: 'Subdominios olvidados o secuestrables' },
+  { id: 'listas', label: 'Listas negras', desc: 'Google Safe Browsing y antivirus' },
+  { id: 'extras', label: 'Revisiones finales', desc: 'security.txt, robots.txt y resumen' },
+];
+const ACTION = (f) => !['ok', 'info'].includes(f.sev);
+
+function summarize(findings) {
+  findings.sort((a, b) => SEV_ORDER.indexOf(a.sev) - SEV_ORDER.indexOf(b.sev));
+  const counts = Object.fromEntries(SEV_ORDER.map(s => [s, findings.filter(f => f.sev === s).length]));
+  const penalty = findings.reduce((s, f) => s + (SEV_POINTS[f.sev] || 0), 0);
+  const score = Math.max(0, 100 - penalty);
+  let grade = score >= 90 ? 'A' : score >= 75 ? 'B' : score >= 55 ? 'C' : score >= 35 ? 'D' : 'F';
+  if (counts.critica) grade = score >= 40 ? 'D' : 'F';
+  else if (counts.alta && 'AB'.includes(grade)) grade = 'C';
+  const seen = {};
+  findings.forEach(f => { if (!f.key) { seen[f.id] = (seen[f.id] || 0) + 1; f.key = `${f.id}-${seen[f.id]}`; } else seen[f.id] = (seen[f.id] || 0) + 1; });
+  return { score, grade, counts };
+}
+
+function mkFinding(id, extra = {}) {
+  const base = catalog[id];
+  if (!base) throw new Error('Hallazgo desconocido ' + id);
+  const ev = extra.evidence ? [].concat(extra.evidence).filter(Boolean).slice(0, 25) : [];
+  return { id, ...base, ...extra, evidence: ev };
+}
+
+// Revisión de correo (también se usa sola desde el botón "Verificar ahora")
+async function checkEmail(root, add) {
+  let fails = 0, prov = null;
+  try { prov = dnsProvider(await dns.resolveNs(root)); } catch {}
+  const provEv = prov ? `DNS administrado en: ${prov}` : null;
+  try {
+    const txt = (await dns.resolveTxt(root)).map(r => r.join(''));
+    const spf = txt.find(t => /^v=spf1/i.test(t));
+    if (!spf) { add('no_spf', { evidence: [`No hay registro TXT "v=spf1" en ${root}`, provEv] }); fails++; }
+    else if (/[+?]all\b/i.test(spf) || !/all\b/i.test(spf)) { add('spf_weak', { sev: /\+all/i.test(spf) ? 'alta' : 'media', evidence: [spf, provEv] }); fails++; }
+  } catch (e) { if (e.code === 'ENODATA' || e.code === 'ENOTFOUND') { add('no_spf', { evidence: [`No hay registros TXT en ${root}`, provEv] }); fails++; } }
+  try {
+    const d = (await dns.resolveTxt('_dmarc.' + root)).map(r => r.join('')).find(t => /^v=DMARC1/i.test(t));
+    if (!d) { add('no_dmarc', { evidence: [`No hay registro en _dmarc.${root}`, provEv] }); fails++; }
+    else if (/p\s*=\s*none/i.test(d)) { add('dmarc_none', { evidence: [d, provEv] }); fails++; }
+  } catch (e) { if (e.code === 'ENODATA' || e.code === 'ENOTFOUND') { add('no_dmarc', { evidence: [`No hay registro en _dmarc.${root}`, provEv] }); fails++; } }
+  if (!fails) add('email_ok', { evidence: provEv });
+  return prov;
+}
+
 
 const SEV_POINTS = { critica: 25, alta: 12, media: 5, baja: 2, info: 0, ok: 0 };
 const SEV_ORDER = ['critica', 'alta', 'media', 'baja', 'info', 'ok'];
@@ -23,7 +79,7 @@ const hostOf = (u) => { try { return new URL(u).hostname.toLowerCase(); } catch 
 const abs = (u, b) => { try { return new URL(u, b).toString(); } catch { return null; } };
 const sameSite = (h, root) => h === root || h.endsWith('.' + root);
 
-async function scan(inputUrl, onProgress = () => {}) {
+async function scan(inputUrl, onEvent = () => {}) {
   const started = Date.now();
   let raw = String(inputUrl || '').trim();
   if (!/^https?:\/\//i.test(raw)) raw = 'https://' + raw;
@@ -37,16 +93,25 @@ async function scan(inputUrl, onProgress = () => {}) {
   try { await dns.lookup('www.google.com'); } catch { dnsWorks = false; }
   const findings = [];
   const tech = new Set();
-  const add = (id, extra = {}) => {
-    const base = catalog[id];
-    if (!base) throw new Error('Hallazgo desconocido ' + id);
-    const ev = extra.evidence ? [].concat(extra.evidence).filter(Boolean).slice(0, 25) : [];
-    findings.push({ id, ...base, ...extra, evidence: ev });
+  const steps = STEPS.map(s => ({ ...s, status: 'pending' }));
+  let cur = null, curStart = 0;
+  const emit = () => { try { onEvent({ steps, findings }); } catch {} };
+  const add = (id, extra = {}) => { findings.push(mkFinding(id, extra)); emit(); };
+  const closeStep = () => {
+    if (!cur) return;
+    const mine = findings.slice(curStart).filter(ACTION);
+    Object.assign(cur, { status: 'done', endedAt: Date.now(), found: mine.length, worst: mine.map(f => f.sev).sort((a, b) => SEV_ORDER.indexOf(a) - SEV_ORDER.indexOf(b))[0] || null });
+    cur = null;
   };
-  const step = (msg) => onProgress(msg);
+  const step = (id) => {
+    closeStep();
+    cur = steps.find(s => s.id === id); cur.status = 'running'; cur.startedAt = Date.now(); curStart = findings.length;
+    emit();
+  };
+  const skip = (id, why) => { closeStep(); Object.assign(steps.find(s => s.id === id), { status: 'skipped', note: why }); emit(); };
 
   // ---------- 1. Conexión ----------
-  step('Conectando con la página');
+  step('conexion');
   let main = null, scheme = 'https', certBad = false;
   const httpsUrl = `https://${host}${port}${u0.pathname}${u0.search}`;
   const httpUrl = `http://${host}${port}${u0.pathname}${u0.search}`;
@@ -64,9 +129,11 @@ async function scan(inputUrl, onProgress = () => {}) {
   const html = text(main, 1_500_000);
   const $ = cheerio.load(html);
   const H = main.headers;
+  const platform = detectPlatform(H, html);
+  if (platform.label) tech.add(`Plataforma: ${platform.all.map(p => require('./platforms').LABELS[p]).join(' + ')}`);
 
   // ---------- 2. HTTPS / TLS ----------
-  step('Revisando HTTPS y certificado');
+  step('https');
   if (scheme === 'http') {
     const t = await tlsInfo(host, 443);
     if (t.error) add('no_https', { evidence: `Sin respuesta HTTPS en el puerto 443 (${t.error})` });
@@ -94,7 +161,7 @@ async function scan(inputUrl, onProgress = () => {}) {
   }
 
   // ---------- 3. Cabeceras ----------
-  step('Revisando cabeceras de seguridad');
+  step('cabeceras');
   const hv = (n) => H.get(n);
   const csp = hv('content-security-policy') || '';
   let headerFails = 0;
@@ -132,7 +199,7 @@ async function scan(inputUrl, onProgress = () => {}) {
   if (noSame.length) add('cookie_no_samesite', { evidence: noSame });
 
   // ---------- 5. Contenido / malware ----------
-  step('Buscando malware y código sospechoso');
+  step('malware');
   let malwareHits = 0;
   if (/coinhive|coin-hive|cryptoloot|crypto-loot|webminepool|coinimp|jsecoin|deepminer|authedmine|miner\.start\s*\(/i.test(html)) {
     add('cryptominer', { evidence: (html.match(/.{0,60}(coinhive|coin-hive|cryptoloot|crypto-loot|webminepool|coinimp|jsecoin|deepminer|authedmine|miner\.start).{0,60}/i) || [''])[0] }); malwareHits++;
@@ -228,7 +295,7 @@ async function scan(inputUrl, onProgress = () => {}) {
   if (libs.length) add('js_outdated', { evidence: [...new Set(libs)] });
 
   // ---------- 6. Archivos expuestos ----------
-  step('Buscando archivos sensibles expuestos');
+  step('archivos');
   const probe = (path, n = 4096) => safeFetch(base + path, { headers: { Range: `bytes=0-${n - 1}` }, maxBytes: n * 2, timeout: 9000, follow: false, insecure }).catch(() => null);
   const ok = (r) => r && (r.status === 200 || r.status === 206);
   const notHtml = (r) => ok(r) && !isHtml(r);
@@ -272,7 +339,7 @@ async function scan(inputUrl, onProgress = () => {}) {
   if (!Object.keys(byId).length && !listing.length) add('files_ok', { evidence: `${fileChecks.length + dirs.length} rutas revisadas` });
 
   // ---------- 7. CMS y accesos ----------
-  step('Revisando logins, paneles y CMS');
+  step('accesos');
   const gen = $('meta[name=generator]').map((_, el) => $(el).attr('content')).get();
   gen.forEach(g => tech.add(`Generador: ${g}`));
   const isWP = gen.some(g => /wordpress/i.test(g)) || /\/wp-content\/|\/wp-includes\//.test(html);
@@ -317,7 +384,7 @@ async function scan(inputUrl, onProgress = () => {}) {
     if (ue.length) { add('user_enum', { evidence: ue }); accessFails++; }
 
     // plugins
-    step('Revisando plugins y tema de WordPress');
+    step('wordpress');
     const pluginSlugs = [...new Set([...html.matchAll(/\/wp-content\/plugins\/([a-z0-9_-]+)\//gi)].map(m => m[1].toLowerCase()))].slice(0, 20);
     const outdated = [], abandoned = [];
     await pool(pluginSlugs, 5, async (slug) => {
@@ -362,27 +429,19 @@ async function scan(inputUrl, onProgress = () => {}) {
       if (!/recaptcha|hcaptcha|turnstile|captcha/i.test(o.body)) { add('login_no_captcha', { sev: 'baja', evidence: base + o.p }); }
     }
   }
+  if (!isWP) skip('wordpress', 'No usa WordPress');
   if (accessFails === 0 && !dbPanels.length) add('access_ok');
 
   // ---------- 8. Correo y DNS ----------
-  step('Revisando configuración de correo del dominio');
-  let emailFails = 0;
-  if (!isIpHost && dnsWorks) { try {
-    const txt = (await dns.resolveTxt(root)).map(r => r.join(''));
-    const spf = txt.find(t => /^v=spf1/i.test(t));
-    if (!spf) { add('no_spf'); emailFails++; }
-    else if (/[+?]all\b/i.test(spf) || !/all\b/i.test(spf)) { add('spf_weak', { sev: /\+all/i.test(spf) ? 'alta' : 'media', evidence: spf }); emailFails++; }
-  } catch (e) { if (e.code === 'ENODATA' || e.code === 'ENOTFOUND') { add('no_spf'); emailFails++; } }
-  try {
-    const d = (await dns.resolveTxt('_dmarc.' + root)).map(r => r.join('')).find(t => /^v=DMARC1/i.test(t));
-    if (!d) { add('no_dmarc'); emailFails++; }
-    else if (/p\s*=\s*none/i.test(d)) { add('dmarc_none', { evidence: d }); emailFails++; }
-  } catch { add('no_dmarc'); emailFails++; }
-  if (!emailFails) add('email_ok'); }
+  step('correo');
+  let dnsProv = null;
+  if (!isIpHost && dnsWorks) dnsProv = await checkEmail(root, add);
+  else skip('correo', 'No se pudo consultar el DNS');
 
   // ---------- 9. Subdominios ----------
-  step('Buscando subdominios en registros públicos de certificados');
-  if (!isIpHost && dnsWorks) try {
+  step('subdominios');
+  if (isIpHost || !dnsWorks) skip('subdominios', 'No se pudo consultar el DNS');
+  else try {
     const r = await safeFetch(`https://crt.sh/?q=%25.${encodeURIComponent(root)}&output=json`, { timeout: 25000, maxBytes: 8_000_000 });
     const list = JSON.parse(text(r, 8_000_000));
     const subs = [...new Set(list.flatMap(x => String(x.name_value).split('\n')).map(s => s.trim().toLowerCase().replace(/^\*\./, '')).filter(s => s.endsWith('.' + root) && s !== host))].slice(0, 60);
@@ -431,7 +490,7 @@ async function scan(inputUrl, onProgress = () => {}) {
   } catch { /* crt.sh caído o lento: se omite */ }
 
   // ---------- 10. Listas negras ----------
-  step('Consultando listas negras');
+  step('listas');
   let blChecked = false, blListed = false;
   if (process.env.GSB_API_KEY) {
     try {
@@ -457,6 +516,7 @@ async function scan(inputUrl, onProgress = () => {}) {
   else if (!blListed) add('blacklist_ok', { evidence: [process.env.GSB_API_KEY && 'Google Safe Browsing', process.env.VT_API_KEY && 'VirusTotal'].filter(Boolean) });
 
   // ---------- 11. Extras ----------
+  step('extras');
   const [sec, robots] = await Promise.all([probe('/.well-known/security.txt', 4096), probe('/robots.txt', 16384)]);
   if (!(ok(sec) && /Contact:/i.test(text(sec)))) add('no_securitytxt');
   if (ok(robots) && !isHtml(robots)) {
@@ -466,15 +526,11 @@ async function scan(inputUrl, onProgress = () => {}) {
   if (tech.size) add('tech_detected', { evidence: [...tech] });
 
   // ---------- Resultado ----------
-  findings.sort((a, b) => SEV_ORDER.indexOf(a.sev) - SEV_ORDER.indexOf(b.sev));
-  const counts = Object.fromEntries(SEV_ORDER.map(s => [s, findings.filter(f => f.sev === s).length]));
-  const penalty = findings.reduce((s, f) => s + (SEV_POINTS[f.sev] || 0), 0);
-  const score = Math.max(0, 100 - penalty);
-  let grade = score >= 90 ? 'A' : score >= 75 ? 'B' : score >= 55 ? 'C' : score >= 35 ? 'D' : 'F';
-  if (counts.critica) grade = score >= 40 ? 'D' : 'F';
-  else if (counts.alta && 'AB'.includes(grade)) grade = 'C';
-  findings.forEach((f, i) => { f.key = crypto.createHash('md5').update(f.id + i).digest('hex').slice(0, 8); });
-  return { input: inputUrl, url: finalUrl, host: finalHost, root, scheme, score, grade, counts, findings, durationMs: Date.now() - started, scannedAt: new Date().toISOString() };
+  closeStep();
+  const bundle = applyPlatform(findings, platform, dnsProv);
+  const sum = summarize(findings);
+  emit();
+  return { input: inputUrl, url: finalUrl, host: finalHost, root, scheme, ...sum, platform, dnsProvider: dnsProv, bundle, findings, steps, durationMs: Date.now() - started, scannedAt: new Date().toISOString() };
 }
 
-module.exports = { scan };
+module.exports = { scan, checkEmail, summarize, mkFinding, STEPS };
