@@ -49,7 +49,7 @@ Cuando encuentra un archivo sensible expuesto, solo confirma que es accesible. *
      - `VT_API_KEY`: VirusTotal (antivirus).
      - `WPSCAN_API_TOKEN`: vulnerabilidades de WordPress, plugins y temas (25 consultas/día; se guardan 24 h). Cuenta en https://wpscan.com/register
      - `PAGESPEED_API_KEY`: velocidad y SEO de Google PageSpeed (sin clave, Google limita las consultas). Se crea en Google Cloud Console → APIs → PageSpeed Insights API → Credenciales.
-     - `SPAMHAUS_DQS_KEY`: consultas a Spamhaus (bloquea los DNS públicos sin clave).
+     - `SPAMHAUS_DQS_KEY`: opcional. Sin ella no se consulta Spamhaus (sí SURBL, SpamCop y PSBL).
      - `CRAWL_MAX_PAGES`: cuántas páginas internas recorrer (40 por defecto).
 4. Para no perder el historial cuando Railway reinicie la app: **Settings → Volumes → New Volume** montado en `/app/data`.
 5. En **Settings → Networking → Generate Domain** obtienes la dirección de tu herramienta.

@@ -22,7 +22,7 @@ const STEPS = [
   { id: 'vulns', label: 'Fallas conocidas por versión', desc: 'Vulnerabilidades públicas (WPScan y OSV)' },
   { id: 'correo', label: 'Correo del dominio', desc: 'SPF, DMARC, DKIM, MX y MTA-STS' },
   { id: 'dominio', label: 'Vencimiento del dominio', desc: 'Fecha de expiración (NIC Chile / RDAP)' },
-  { id: 'spam', label: 'Listas de spam', desc: 'Spamhaus, SURBL, SpamCop' },
+  { id: 'spam', label: 'Listas de spam', desc: 'SURBL, SpamCop y PSBL' },
   { id: 'puertos', label: 'Puertos y servicios', desc: 'Servicios expuestos según Shodan (sin escanear)' },
   { id: 'subdominios', label: 'Subdominios', desc: 'Subdominios olvidados o secuestrables' },
   { id: 'listas', label: 'Listas negras', desc: 'Google Safe Browsing y antivirus' },

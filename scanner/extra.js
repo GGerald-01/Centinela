@@ -58,7 +58,7 @@ async function checkSpamLists(root, webIp) {
   const dbl = key ? `${key}.dbl.dq.spamhaus.net` : 'dbl.spamhaus.org';
   const listed = [], errors = [];
   // Dominio
-  for (const [zone, name] of [[dbl, 'Spamhaus DBL'], ['multi.surbl.org', 'SURBL']]) {
+  for (const [zone, name] of [...(key ? [[dbl, 'Spamhaus DBL']] : []), ['multi.surbl.org', 'SURBL']]) {
     const a = await dnsbl(`${root}.${zone}`);
     if (a === 'error' || (a && a.startsWith('127.255.255'))) errors.push(name);
     else if (a && a.startsWith('127.')) listed.push(`Dominio ${root} listado en ${name} (${a})`);
@@ -70,7 +70,7 @@ async function checkSpamLists(root, webIp) {
   for (const entry of ips) {
     const [ip, who] = entry.split('|');
     const isMail = who !== 'servidor web';
-    for (const [zone, name] of [[zen, 'Spamhaus ZEN'], ['bl.spamcop.net', 'SpamCop'], ['psbl.surriel.com', 'PSBL']]) {
+    for (const [zone, name] of [...(key ? [[zen, 'Spamhaus ZEN']] : []), ['bl.spamcop.net', 'SpamCop'], ['psbl.surriel.com', 'PSBL']]) {
       const a = await dnsbl(`${rev(ip)}.${zone}`);
       if (a === 'error' || (a && a.startsWith('127.255.255'))) { if (!errors.includes(name)) errors.push(name); continue; }
       if (!a) continue;
