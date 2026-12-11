@@ -232,3 +232,23 @@ pre .copy:hover{opacity:1}
   .hitem{flex-wrap:wrap}
 }
 @media print{ .term{border-bottom:0} .term::after{display:none!important} }
+
+/* ================= v3: velocidad y SEO ================= */
+.perf{animation:fadeUp .4s both}
+.rings{display:flex;gap:22px;flex-wrap:wrap;margin:14px 0 6px}
+.ring{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:12.5px;color:var(--muted);width:92px;text-align:center}
+.ring-c{width:66px;height:66px;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--c) calc(var(--p)*1%),#1b2540 0);position:relative}
+.ring-c::before{content:"";position:absolute;inset:6px;border-radius:50%;background:var(--panel)}
+.ring-c b{position:relative;font-size:19px;color:var(--c)}
+.ring.light .ring-c{background:conic-gradient(var(--c) calc(var(--p)*1%),#e2e8f0 0)}.ring.light .ring-c::before{background:#fff}.ring.light{color:#475569}
+.mets{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:8px}
+.met{background:var(--panel2);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;font-size:12px;color:var(--muted)}
+.met b{font-size:16px}.gd{color:#10b981}.md{color:#eab308}.bd{color:#ef4444}
+.opps,.seo{margin:6px 0 0;padding-left:0;list-style:none;font-size:13.5px}
+.opps li{padding:5px 0;border-bottom:1px solid #1b2540}.opps li::before{content:"→ ";color:var(--accent)}
+.seo{columns:2;gap:20px}.seo li{padding:3px 0;break-inside:avoid}.seo li.ok{color:#a7f3d0}.seo li.no{color:#fca5a5}
+.report .perf-r .met{background:#f8fafc;color:#475569;border:1px solid #e2e8f0}
+.report .perf-r .seo li.ok{color:#047857}.report .perf-r .seo li.no{color:#b91c1c}
+.report .perf-r .opps li{border-color:#e2e8f0}
+.report .perf-r .lbl{color:#64748b}
+@media (max-width:800px){.mets{grid-template-columns:1fr 1fr}.seo{columns:1}}

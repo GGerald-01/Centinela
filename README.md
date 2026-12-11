@@ -24,6 +24,15 @@ Pegas el link de una página y Centinela revisa de forma **pasiva** (sin atacar)
 | Software | PHP sin soporte, jQuery, Bootstrap o AngularJS vulnerables |
 | Correo | SPF, DMARC |
 | Subdominios | Secuestro de subdominios (GitHub Pages, Heroku, S3, Shopify y otros), CNAME colgantes, entornos de prueba públicos |
+| Recorrido del sitio | Hasta 40 páginas internas (prioriza contacto, carrito, pago, login): malware, spam, formularios y contenido mixto en todas |
+| Claves en el código | Stripe, Mercado Pago, AWS, GitHub, OpenAI, SendGrid, Supabase service_role, claves privadas, Google (restricción), source maps |
+| Fallas conocidas | WPScan (núcleo, plugins y tema de WordPress) y OSV (jQuery, Bootstrap, lodash y otras librerías) |
+| Puertos | Shodan InternetDB (datos públicos, sin escanear): bases de datos, RDP, FTP, Docker, CVE probables |
+| Listas de spam | Spamhaus DBL/ZEN, SURBL, SpamCop, PSBL (dominio, servidores de correo y web) |
+| Dominio | Fecha de vencimiento (NIC Chile para .cl, RDAP para el resto) |
+| Correo completo | MX y proveedor, DKIM (selectores comunes), MTA-STS, SPF sugerido según el proveedor |
+| Privacidad | Política de privacidad, gestor de cookies, rastreadores (Meta, TikTok, Google, Hotjar…) |
+| Velocidad y SEO | Google PageSpeed móvil (no afecta la nota de seguridad) y SEO básico de la portada |
 
 Cuando encuentra un archivo sensible expuesto, solo confirma que es accesible. **No descarga ni muestra su contenido.**
 
@@ -35,7 +44,13 @@ Cuando encuentra un archivo sensible expuesto, solo confirma que es accesible. *
    - `APP_PASSWORD`: la contraseña para entrar (obligatoria).
    - `NODE_ENV` = `production`
    - `SESSION_SECRET`: cualquier texto largo al azar.
-   - Opcionales: `GSB_API_KEY` (Google Safe Browsing) y `VT_API_KEY` (VirusTotal). Las dos tienen plan gratis.
+   - Opcionales (todas tienen plan gratis):
+     - `GSB_API_KEY`: Google Safe Browsing (lista negra de Google).
+     - `VT_API_KEY`: VirusTotal (antivirus).
+     - `WPSCAN_API_TOKEN`: vulnerabilidades de WordPress, plugins y temas (25 consultas/día; se guardan 24 h). Cuenta en https://wpscan.com/register
+     - `PAGESPEED_API_KEY`: velocidad y SEO de Google PageSpeed (sin clave, Google limita las consultas). Se crea en Google Cloud Console → APIs → PageSpeed Insights API → Credenciales.
+     - `SPAMHAUS_DQS_KEY`: consultas a Spamhaus (bloquea los DNS públicos sin clave).
+     - `CRAWL_MAX_PAGES`: cuántas páginas internas recorrer (40 por defecto).
 4. Para no perder el historial cuando Railway reinicie la app: **Settings → Volumes → New Volume** montado en `/app/data`.
 5. En **Settings → Networking → Generate Domain** obtienes la dirección de tu herramienta.
 

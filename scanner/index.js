@@ -4,18 +4,30 @@ const cheerio = require('cheerio');
 const { safeFetch, tlsInfo, pool } = require('./net');
 const { catalog } = require('./catalog');
 const { detectPlatform, applyPlatform, dnsProvider } = require('./platforms');
+const { crawl } = require('./crawl');
+const { scanSecrets } = require('./secrets');
+const { checkWordPress, detectLibs, checkLibs, worst } = require('./vulns');
+const { registrable, checkPorts, PORTS, INFO_PORTS, checkSpamLists, checkDomainExpiry, pageSpeed } = require('./extra');
 
 const STEPS = [
   { id: 'conexion', label: 'Conexión con la página', desc: 'Que la página responda y qué tecnología usa' },
   { id: 'https', label: 'HTTPS y certificado', desc: 'Candado, validez y vencimiento del certificado' },
   { id: 'cabeceras', label: 'Cabeceras y cookies', desc: 'Protecciones que el servidor envía al navegador' },
-  { id: 'malware', label: 'Malware y código sospechoso', desc: 'Iframes ocultos, código ofuscado, spam, mineros' },
+  { id: 'rastreo', label: 'Recorrido del sitio', desc: 'Sigue los enlaces internos (hasta 40 páginas)' },
+  { id: 'malware', label: 'Malware y formularios', desc: 'Iframes ocultos, código ofuscado, spam y formularios en todas las páginas' },
+  { id: 'codigo', label: 'Claves en el código', desc: 'Claves de pago, nube o correo visibles en el JavaScript' },
   { id: 'archivos', label: 'Archivos sensibles', desc: 'Contraseñas, respaldos y registros expuestos' },
   { id: 'accesos', label: 'Logins y paneles', desc: 'Paneles de administración y protección de acceso' },
   { id: 'wordpress', label: 'WordPress, plugins y tema', desc: 'Versiones desactualizadas o abandonadas' },
-  { id: 'correo', label: 'Correo del dominio', desc: 'SPF y DMARC contra correos falsos' },
+  { id: 'vulns', label: 'Fallas conocidas por versión', desc: 'Vulnerabilidades públicas (WPScan y OSV)' },
+  { id: 'correo', label: 'Correo del dominio', desc: 'SPF, DMARC, DKIM, MX y MTA-STS' },
+  { id: 'dominio', label: 'Vencimiento del dominio', desc: 'Fecha de expiración (NIC Chile / RDAP)' },
+  { id: 'spam', label: 'Listas de spam', desc: 'Spamhaus, SURBL, SpamCop' },
+  { id: 'puertos', label: 'Puertos y servicios', desc: 'Servicios expuestos según Shodan (sin escanear)' },
   { id: 'subdominios', label: 'Subdominios', desc: 'Subdominios olvidados o secuestrables' },
   { id: 'listas', label: 'Listas negras', desc: 'Google Safe Browsing y antivirus' },
+  { id: 'privacidad', label: 'Privacidad y datos', desc: 'Política de privacidad, cookies y rastreadores' },
+  { id: 'velocidad', label: 'Velocidad y SEO', desc: 'Google PageSpeed (móvil) y SEO básico' },
   { id: 'extras', label: 'Revisiones finales', desc: 'security.txt, robots.txt y resumen' },
 ];
 const ACTION = (f) => !['ok', 'info'].includes(f.sev);
@@ -41,7 +53,7 @@ function mkFinding(id, extra = {}) {
 }
 
 // Revisión de correo (también se usa sola desde el botón "Verificar ahora")
-async function checkEmail(root, add) {
+async function checkEmail(root, add, findingsRef = []) {
   let fails = 0, prov = null;
   try { prov = dnsProvider(await dns.resolveNs(root)); } catch {}
   const provEv = prov ? `DNS administrado en: ${prov}` : null;
@@ -56,7 +68,33 @@ async function checkEmail(root, add) {
     if (!d) { add('no_dmarc', { evidence: [`No hay registro en _dmarc.${root}`, provEv] }); fails++; }
     else if (/p\s*=\s*none/i.test(d)) { add('dmarc_none', { evidence: [d, provEv] }); fails++; }
   } catch (e) { if (e.code === 'ENODATA' || e.code === 'ENOTFOUND') { add('no_dmarc', { evidence: [`No hay registro en _dmarc.${root}`, provEv] }); fails++; } }
-  if (!fails) add('email_ok', { evidence: provEv });
+  // MX y proveedor de correo
+  let mx = [];
+  try { mx = (await dns.resolveMx(root)).sort((a, b) => a.priority - b.priority).map(m => m.exchange.toLowerCase()); } catch {}
+  const mxs = mx.join(' ');
+  const mail = /google\.com|googlemail/.test(mxs) ? ['Google Workspace', 'v=spf1 include:_spf.google.com ~all', 'google']
+    : /outlook\.com|protection\.outlook/.test(mxs) ? ['Microsoft 365', 'v=spf1 include:spf.protection.outlook.com ~all', 'selector1']
+    : /zoho/.test(mxs) ? ['Zoho Mail', 'v=spf1 include:zoho.com ~all', 'zmail']
+    : /secureserver\.net/.test(mxs) ? ['GoDaddy', 'v=spf1 include:secureserver.net ~all', null]
+    : /titan\.email/.test(mxs) ? ['Titan', 'v=spf1 include:spf.titan.email ~all', 'titan1']
+    : /hostinger/.test(mxs) ? ['Hostinger', 'v=spf1 include:_spf.mail.hostinger.com ~all', 'hostingermail1']
+    : mx.length ? ['Servidor propio / hosting (cPanel)', 'v=spf1 +a +mx ~all', 'default'] : null;
+  if (!mx.length) add('no_mx', { evidence: `Sin registros MX en ${root}` });
+  if (mail) {
+    const f = findingsRef.find(x => x.id === 'no_spf');
+    if (f) f.evidence.push(`Correo con ${mail[0]} → registro sugerido: ${mail[1]}`);
+  }
+  // DKIM (selectores comunes)
+  if (mx.length) {
+    const sels = [...new Set([mail?.[2], 'google', 'default', 'selector1', 'selector2', 'k1', 'k2', 's1', 's2', 'mail', 'dkim', 'zmail', 'hs1', 'resend', 'mxvault', 'titan1', 'hostingermail1', 'smtp', 'everlytickey1', 'mandrill', 'sendgrid'].filter(Boolean))];
+    let found = null;
+    for (const sel of sels) { try { const t = (await dns.resolveTxt(`${sel}._domainkey.${root}`)).map(r => r.join('')).join(''); if (/v=DKIM1|k=rsa|p=/i.test(t)) { found = sel; break; } } catch {} }
+    if (!found) { add('dkim_missing', { evidence: [`Selectores revisados: ${sels.slice(0, 8).join(', ')}…`, mail && `Correo con ${mail[0]}`] }); fails++; }
+    let sts = false;
+    try { sts = (await dns.resolveTxt('_mta-sts.' + root)).some(r => /v=STSv1/i.test(r.join(''))); } catch {}
+    if (!sts) add('no_mta_sts');
+  }
+  if (!fails) add('email_ok', { evidence: [provEv, mail && `Correo con ${mail[0]}`].filter(Boolean) });
   return prov;
 }
 
@@ -85,7 +123,7 @@ async function scan(inputUrl, onEvent = () => {}) {
   if (!/^https?:\/\//i.test(raw)) raw = 'https://' + raw;
   const u0 = new URL(raw);
   const host = u0.hostname.toLowerCase();
-  const root = host.replace(/^www\./, '');
+  const root = require('net').isIP(host) ? host : registrable(host);
   const port = u0.port ? ':' + u0.port : '';
 
   const isIpHost = require('net').isIP(host) > 0;
@@ -130,6 +168,7 @@ async function scan(inputUrl, onEvent = () => {}) {
   const $ = cheerio.load(html);
   const H = main.headers;
   const platform = detectPlatform(H, html);
+  const psPromise = isIpHost ? Promise.resolve({ error: 'No aplica para direcciones IP' }) : pageSpeed(finalUrl);
   if (platform.label) tech.add(`Plataforma: ${platform.all.map(p => require('./platforms').LABELS[p]).join(' + ')}`);
 
   // ---------- 2. HTTPS / TLS ----------
@@ -198,101 +237,77 @@ async function scan(inputUrl, onEvent = () => {}) {
   if (noHttp.length) add('cookie_no_httponly', { evidence: noHttp });
   if (noSame.length) add('cookie_no_samesite', { evidence: noSame });
 
-  // ---------- 5. Contenido / malware ----------
+  // ---------- 5. Recorrido del sitio ----------
+  step('rastreo');
+  const pages = await crawl(finalUrl, html, root, { max: Number(process.env.CRAWL_MAX_PAGES || 40), insecure, onPage: (n) => { const st = steps.find(x => x.id === 'rastreo'); st.note = `${n} páginas`; emit(); } });
+  const pageList = (fn) => pages.flatMap(p => fn(p) ? [p.url] : []);
+  const evPages = (arr, n = 25) => [...new Set(arr)].slice(0, n);
+  add('crawl_info', { evidence: [`${pages.length} páginas revisadas`, ...pages.slice(0, 24).map(p => p.url)] });
+
+  // ---------- 6. Malware y contenido (todas las páginas) ----------
   step('malware');
   let malwareHits = 0;
-  if (/coinhive|coin-hive|cryptoloot|crypto-loot|webminepool|coinimp|jsecoin|deepminer|authedmine|miner\.start\s*\(/i.test(html)) {
-    add('cryptominer', { evidence: (html.match(/.{0,60}(coinhive|coin-hive|cryptoloot|crypto-loot|webminepool|coinimp|jsecoin|deepminer|authedmine|miner\.start).{0,60}/i) || [''])[0] }); malwareHits++;
-  }
-  const iframeWhite = /googletagmanager\.com|google\.com\/recaptcha|facebook\.com|doubleclick\.net|hotjar|bing\.com|youtube|vimeo|google\.com\/maps|stripe\.com|paypal/i;
-  const hiddenIf = [];
-  $('iframe').each((_, el) => {
-    const src = $(el).attr('src') || '';
-    const w = $(el).attr('width'), h = $(el).attr('height'), st = ($(el).attr('style') || '').replace(/\s/g, '');
-    const hidden = (w !== undefined && parseInt(w) <= 1) || (h !== undefined && parseInt(h) <= 1) || /display:none|visibility:hidden|width:[01]px|height:[01]px/i.test(st);
-    const h2 = src ? hostOf(abs(src, finalUrl)) : null;
-    if (hidden && src && h2 && !sameSite(h2, root) && !iframeWhite.test(src)) hiddenIf.push(src.slice(0, 200));
-  });
-  if (hiddenIf.length) { add('hidden_iframe', { evidence: hiddenIf }); malwareHits++; }
+  const miners = pages.filter(p => p.miner);
+  if (miners.length) { add('cryptominer', { evidence: miners.map(p => `${p.url}: ${p.miner}`) }); malwareHits++; }
+  const hiddenIf = pages.flatMap(p => p.hiddenIframes.map(x => `${p.url} → ${x}`));
+  if (hiddenIf.length) { add('hidden_iframe', { evidence: evPages(hiddenIf) }); malwareHits++; }
+  const obf = pages.flatMap(p => p.obf.map(x => `${p.url}: ${x}`));
+  if (obf.length) { add('obfuscated_js', { evidence: evPages(obf) }); malwareHits++; }
+  const hiddenSpam = pages.flatMap(p => p.hiddenSpam.map(x => `${p.url}: ${x}`));
+  const visibleSpam = pages.flatMap(p => p.visibleSpam.map(x => `${p.url}: ${x}`));
+  if (hiddenSpam.length) { add('seo_spam', { evidence: evPages(hiddenSpam) }); malwareHits++; }
+  else if (visibleSpam.length >= 3) { add('seo_spam', { sev: 'media', evidence: evPages(visibleSpam) }); malwareHits++; }
+  const redirects = pages.flatMap(p => p.redirects.map(x => `${p.url}: ${x}`));
+  if (redirects.length) { add('external_redirect', { evidence: evPages(redirects) }); malwareHits++; }
+  const phpPages = pageList(p => p.phpLeak);
+  if (phpPages.length) add('php_leak', { evidence: phpPages });
 
-  const inline = $('script:not([src])').map((_, el) => $(el).html() || '').get().join('\n');
-  const obf = [];
-  const obfPatterns = [
-    [/eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e/i, 'eval(function(p,a,c,k,e…) — empaquetador típico de malware'],
-    [/eval\s*\(\s*(atob|unescape|decodeURIComponent)\s*\(/i, 'eval(atob/unescape(…)) — ejecuta código codificado'],
-    [/document\.write\s*\(\s*unescape\s*\(/i, 'document.write(unescape(…))'],
-    [/String\.fromCharCode\s*\((\s*\d+\s*,){25,}/i, 'String.fromCharCode con decenas de números'],
-    [/(\\x[0-9a-f]{2}){60,}/i, 'Cadena larga de caracteres hexadecimales escapados'],
-    [/var\s+_0x[a-f0-9]{4,}\s*=\s*\[/i, 'Variables _0x… (ofuscador JavaScript)'],
-  ];
-  for (const [re, label] of obfPatterns) if (re.test(inline)) obf.push(label);
-  if (obf.length) { add('obfuscated_js', { evidence: obf }); malwareHits++; }
-
-  const spamRe = /\b(viagra|cialis|levitra|casino|poker|slot\s?gacor|judi|togel|sbobet|payday\s?loan|porn|xxx|escort|replica\s?watch|bandar|situs\s?slot|apuestas\s?online)\b/i;
-  const hiddenSpam = [], visibleSpam = [];
-  $('a[href]').each((_, el) => {
-    const a = $(el); const t = (a.text() + ' ' + a.attr('href')).slice(0, 300);
-    if (!spamRe.test(t)) return;
-    const chain = [a, ...a.parents().toArray().slice(0, 6).map(p => $(p))];
-    const hid = chain.some(n => /display\s*:\s*none|visibility\s*:\s*hidden|left\s*:\s*-\d{3,}px|font-size\s*:\s*0|height\s*:\s*0/i.test(n.attr('style') || ''));
-    (hid ? hiddenSpam : visibleSpam).push(`${a.text().trim().slice(0, 50)} → ${a.attr('href').slice(0, 120)}`);
-  });
-  if (hiddenSpam.length) { add('seo_spam', { evidence: hiddenSpam }); malwareHits++; }
-  else if (visibleSpam.length >= 3) { add('seo_spam', { sev: 'media', evidence: visibleSpam }); malwareHits++; }
-
-  const redirects = [];
-  $('meta[http-equiv]').each((_, el) => {
-    if (/refresh/i.test($(el).attr('http-equiv'))) {
-      const m = ($(el).attr('content') || '').match(/url\s*=\s*['"]?([^'";]+)/i);
-      const h2 = m && hostOf(abs(m[1], finalUrl));
-      if (h2 && !sameSite(h2, root)) redirects.push(`meta refresh → ${m[1]}`);
-    }
-  });
-  for (const m of inline.matchAll(/(?:window\.|document\.)?location(?:\.href)?\s*=\s*['"](https?:\/\/[^'"]+)['"]/gi)) {
-    const h2 = hostOf(m[1]); if (h2 && !sameSite(h2, root)) redirects.push(`script → ${m[1].slice(0, 120)}`);
-  }
-  if (redirects.length) { add('external_redirect', { evidence: redirects }); malwareHits++; }
-  if (/<\?php/i.test(html)) add('php_leak');
-
-  // scripts externos
-  const scriptSrcs = $('script[src]').map((_, el) => ({ src: abs($(el).attr('src'), finalUrl), integrity: $(el).attr('integrity') })).get().filter(s => s.src);
-  const extHosts = [...new Set(scriptSrcs.map(s => hostOf(s.src)).filter(h => h && !sameSite(h, root)))].slice(0, 30);
+  const scriptSrcs = [...new Map(pages.flatMap(p => p.scripts).map(s => [s.src, s])).values()];
+  const extHosts = [...new Set(scriptSrcs.map(s => hostOf(s.src)).filter(h => h && !sameSite(h, root)))].slice(0, 40);
   const dead = [];
   if (dnsWorks) await pool(extHosts, 8, async (h) => { try { await dns.lookup(h); } catch (e) { if (e.code === 'ENOTFOUND') dead.push(h); } });
   if (dead.length) { add('dead_script_domain', { evidence: dead }); malwareHits++; }
   const cdnRe = /cdnjs|jsdelivr|unpkg|code\.jquery\.com|stackpath|maxcdn|bootstrapcdn|cdn\.rawgit|ajax\.googleapis/i;
   const noSri = scriptSrcs.filter(s => cdnRe.test(s.src) && !s.integrity).map(s => s.src.slice(0, 150));
   if (noSri.length) add('no_sri', { evidence: noSri });
-  if (malwareHits === 0) add('malware_ok', { evidence: 'Revisión del HTML público: iframes, scripts, enlaces y redirecciones' });
+  if (malwareHits === 0) add('malware_ok', { evidence: `Revisadas ${pages.length} páginas: iframes, scripts, enlaces y redirecciones` });
 
-  if (scheme === 'https') {
-    const mixed = [];
-    $('script[src],img[src],iframe[src],link[rel=stylesheet][href],source[src],video[src],audio[src]').each((_, el) => {
-      const v = $(el).attr('src') || $(el).attr('href'); if (/^http:\/\//i.test(v)) mixed.push(v.slice(0, 150));
-    });
-    if (mixed.length) add('mixed_content', { evidence: [...new Set(mixed)] });
-  }
-  const pwForms = [];
-  $('input[type=password]').each((_, el) => {
-    const action = $(el).closest('form').attr('action') || '';
-    if (scheme === 'http' || /^http:\/\//i.test(action)) pwForms.push(action || '(misma página)');
-  });
-  if (pwForms.length) add('login_http', { evidence: pwForms });
+  const mixed = pages.flatMap(p => p.mixed.map(x => `${p.url}: ${x}`));
+  if (mixed.length) add('mixed_content', { evidence: evPages(mixed) });
+  const pwForms = pages.flatMap(p => p.pwForms);
+  if (pwForms.length) add('login_http', { evidence: evPages(pwForms) });
 
-  // librerías JS
+  // Formularios
+  const forms = pages.flatMap(p => p.forms).filter(f => !f.search);
+  const formsHttp = forms.filter(f => f.personal && (f.insecure || f.page.startsWith('http:'))).map(f => `${f.page} → ${f.action}`);
+  if (formsHttp.length) add('form_http', { evidence: evPages(formsHttp) });
+  const formsExt = forms.filter(f => f.external && !/google\.com|mailchimp|list-manage|hubspot|hsforms|paypal|mercadopago|webpay|transbank|flow\.cl|khipu|stripe|typeform|jotform|formspree|netlify|getform|brevo|sendinblue|activehosted|zoho/i.test(f.external)).map(f => `${f.page} → envía a ${f.external}`);
+  if (formsExt.length) add('form_external', { evidence: evPages(formsExt) });
+  const formsNoCap = forms.filter(f => f.personal && !f.hasPw && !f.captcha && f.method === 'post').map(f => f.page);
+  if (formsNoCap.length) add('form_no_captcha', { evidence: evPages(formsNoCap) });
+  const payPages = pageList(p => p.isPay);
+  if (payPages.length) tech.add(`Páginas de pago/carrito: ${payPages.length}`);
+
+  // librerías JS (para el resumen; las fallas exactas se consultan en OSV más adelante)
+  const libsFound = detectLibs(scriptSrcs.map(s => s.src));
+  libsFound.forEach(l => tech.add(`${l.name} ${l.version}`));
   const libs = [];
-  for (const { src } of scriptSrcs) {
-    let m;
-    if ((m = src.match(/jquery[.-]?(\d+\.\d+\.\d+)/i) || (/jquery(\.min)?\.js/i.test(src) && src.match(/[?&]ver=(\d+\.\d+\.\d+)/)))) {
-      tech.add(`jQuery ${m[1]}`); if (cmpVer(m[1], '3.5.0') < 0) libs.push(`jQuery ${m[1]} (vulnerable a XSS, CVE-2020-11022/11023)`);
-    }
-    if ((m = src.match(/bootstrap[@/.-]?(\d+\.\d+\.\d+)/i))) {
-      tech.add(`Bootstrap ${m[1]}`);
-      if ((m[1].startsWith('3.') && cmpVer(m[1], '3.4.1') < 0) || (m[1].startsWith('4.') && cmpVer(m[1], '4.3.1') < 0)) libs.push(`Bootstrap ${m[1]} (XSS, CVE-2019-8331)`);
-    }
-    if ((m = src.match(/angular(?:js)?[@/.-]?(1\.\d+\.\d+)/i))) libs.push(`AngularJS ${m[1]} (sin soporte desde 2022)`);
+  for (const { name, version } of libsFound) {
+    if (name === 'jquery' && cmpVer(version, '3.5.0') < 0) libs.push(`jQuery ${version} (vulnerable a XSS, CVE-2020-11022/11023)`);
+    if (name === 'bootstrap' && ((version.startsWith('3.') && cmpVer(version, '3.4.1') < 0) || (version.startsWith('4.') && cmpVer(version, '4.3.1') < 0))) libs.push(`Bootstrap ${version} (XSS, CVE-2019-8331)`);
+    if (name === 'angular') libs.push(`AngularJS ${version} (sin soporte desde 2022)`);
   }
-  if (libs.length) add('js_outdated', { evidence: [...new Set(libs)] });
+  if (libs.length) add('js_outdated', { evidence: libs });
+
+  // ---------- 7. Claves y código expuesto ----------
+  step('codigo');
+  const secr = await scanSecrets(pages, root, { insecure });
+  for (const h of secr.secrets) add('exposed_secret', { sev: h.sev, title: `${h.name} visible en el código público`, evidence: [h.why, ...h.ev] });
+  if (secr.supabase.length) add('supabase_service_key', { evidence: secr.supabase });
+  if (secr.google.length) add('google_api_key', { evidence: secr.google });
+  if (secr.firebase) add('firebase_config', { evidence: `Proyecto: ${secr.firebase.project}` });
+  if (secr.exposedMaps.length) add('source_maps', { evidence: secr.exposedMaps });
+  if (!secr.secrets.length && !secr.supabase.length && !secr.exposedMaps.length) add('secrets_ok', { evidence: `${secr.filesScanned} archivos y bloques de código revisados` });
 
   // ---------- 6. Archivos expuestos ----------
   step('archivos');
@@ -342,6 +357,7 @@ async function scan(inputUrl, onEvent = () => {}) {
   step('accesos');
   const gen = $('meta[name=generator]').map((_, el) => $(el).attr('content')).get();
   gen.forEach(g => tech.add(`Generador: ${g}`));
+  const wpComp = { core: null, plugins: [], theme: null };
   const isWP = gen.some(g => /wordpress/i.test(g)) || /\/wp-content\/|\/wp-includes\//.test(html);
   let accessFails = 0;
 
@@ -385,8 +401,10 @@ async function scan(inputUrl, onEvent = () => {}) {
 
     // plugins
     step('wordpress');
-    const pluginSlugs = [...new Set([...html.matchAll(/\/wp-content\/plugins\/([a-z0-9_-]+)\//gi)].map(m => m[1].toLowerCase()))].slice(0, 20);
+    const allHtmlRefs = html + ' ' + scriptSrcs.map(x => x.src).join(' ');
+    const pluginSlugs = [...new Set([...allHtmlRefs.matchAll(/\/wp-content\/plugins\/([a-z0-9_-]+)\//gi)].map(m => m[1].toLowerCase()))].slice(0, 20);
     const outdated = [], abandoned = [];
+    wpComp.core = wpVer;
     await pool(pluginSlugs, 5, async (slug) => {
       tech.add(`Plugin: ${slug}`);
       const [rd, api] = await Promise.all([
@@ -398,6 +416,7 @@ async function scan(inputUrl, onEvent = () => {}) {
         const vs = [...html.matchAll(new RegExp(`/wp-content/plugins/${slug}/[^"'\\s]*\\?ver=([\\d.]+)`, 'gi'))].map(m => m[1]).filter(v => v !== wpVer);
         ver = vs[0] || null;
       }
+      wpComp.plugins.push({ slug, version: ver });
       if (api?.error === 'closed' || (api?.error && /closed/i.test(JSON.stringify(api)))) abandoned.push(`${slug} — cerrado en wordpress.org`);
       else if (api?.version) {
         if (ver && cmpVer(ver, api.version) < 0) outdated.push(`${slug}: instalado ${ver} → disponible ${api.version}  · revisar fallas: https://wpscan.com/plugin/${slug}`);
@@ -416,6 +435,7 @@ async function scan(inputUrl, onEvent = () => {}) {
         safeFetch(`https://api.wordpress.org/themes/info/1.2/?action=theme_information&request[slug]=${encodeURIComponent(theme)}`, { timeout: 10000 }).then(r => JSON.parse(text(r, 200000))).catch(() => null),
       ]);
       const tv = ok(css) ? text(css).match(/Version:\s*([\d.]+)/i)?.[1] : null;
+      wpComp.theme = { slug: theme, version: tv };
       if (tv && api?.version && cmpVer(tv, api.version) < 0) add('theme_outdated', { evidence: `${theme}: instalado ${tv} → disponible ${api.version}` });
     }
   } else {
@@ -432,11 +452,70 @@ async function scan(inputUrl, onEvent = () => {}) {
   if (!isWP) skip('wordpress', 'No usa WordPress');
   if (accessFails === 0 && !dbPanels.length) add('access_ok');
 
+  // ---------- Fallas conocidas por versión ----------
+  step('vulns');
+  const vulnItems = [];
+  if (isWP) {
+    const wr = await checkWordPress(wpComp);
+    if (!wr.checked) add('wpscan_unchecked');
+    vulnItems.push(...wr.items);
+  }
+  vulnItems.push(...await checkLibs(libsFound));
+  if (vulnItems.length) {
+    const order = { critica: 0, alta: 1, media: 2, baja: 3 };
+    vulnItems.sort((a, b) => order[a.sev] - order[b.sev]);
+    const crit = vulnItems.filter(v => v.sev === 'critica').length, high = vulnItems.filter(v => v.sev === 'alta').length;
+    add('known_vulns', { sev: worst(vulnItems), title: `${vulnItems.length} vulnerabilidad${vulnItems.length > 1 ? 'es' : ''} pública${vulnItems.length > 1 ? 's' : ''} conocida${vulnItems.length > 1 ? 's' : ''}${crit ? ` (${crit} crítica${crit > 1 ? 's' : ''})` : high ? ` (${high} alta${high > 1 ? 's' : ''})` : ''}`, evidence: vulnItems.map(v => `[${v.sev.toUpperCase()}] ${v.line}`) });
+  }
+
   // ---------- 8. Correo y DNS ----------
   step('correo');
   let dnsProv = null;
-  if (!isIpHost && dnsWorks) dnsProv = await checkEmail(root, add);
+  if (!isIpHost && dnsWorks) dnsProv = await checkEmail(root, add, findings);
   else skip('correo', 'No se pudo consultar el DNS');
+
+  // ---------- Vencimiento del dominio ----------
+  step('dominio');
+  if (isIpHost) skip('dominio', 'No aplica para direcciones IP');
+  else {
+    const dx = await checkDomainExpiry(root).catch(() => null);
+    if (!dx) skip('dominio', 'El registro no entregó la fecha');
+    else {
+      const ev = [`Vence: ${dx.expires} (${dx.days} días)`, dx.registrar && `Registrador: ${dx.registrar}`, `Fuente: ${dx.source}`];
+      if (dx.days < 0) add('domain_expired', { evidence: ev });
+      else if (dx.days < 30) add('domain_expiring', { sev: 'alta', evidence: ev });
+      else if (dx.days < 60) add('domain_expiring', { evidence: ev });
+      else add('domain_ok', { evidence: ev });
+    }
+  }
+
+  // ---------- Listas de spam ----------
+  step('spam');
+  let webIp = null;
+  try { webIp = isIpHost ? host : (await dns.lookup(finalHost)).address; } catch {}
+  if (isIpHost || !dnsWorks) skip('spam', 'No se pudo consultar el DNS');
+  else {
+    const sp = await checkSpamLists(root, webIp);
+    if (sp.listed.length) add('spam_listed', { evidence: sp.listed });
+    else if (!sp.errors.length) add('spam_ok', { evidence: `Dominio y ${sp.checkedIps} IP(s) revisadas` });
+    if (sp.errors.length) add('spam_unchecked', { evidence: `Sin respuesta de: ${sp.errors.join(', ')}` });
+  }
+
+  // ---------- Puertos (Shodan InternetDB) ----------
+  step('puertos');
+  const pr = await checkPorts(finalHost, platform);
+  if (pr.skipped) skip('puertos', pr.skipped);
+  else {
+    const risky = pr.ports.filter(p => PORTS[p]);
+    if (risky.length) {
+      const order = { critica: 0, alta: 1, media: 2 };
+      const sev = risky.map(p => PORTS[p][1]).sort((a, b) => order[a] - order[b])[0];
+      add('open_ports_risky', { sev, evidence: [`IP ${pr.ip} (puede ser compartida por el hosting)`, ...risky.map(p => `Puerto ${p} — ${PORTS[p][0]}: ${PORTS[p][2]}`)] });
+    }
+    if (pr.vulns.length) add('shodan_cves', { evidence: [`IP ${pr.ip}: ${pr.vulns.length} CVE posibles`, ...pr.vulns.slice(0, 15)] });
+    if (pr.ports.length) add('ports_info', { evidence: [`IP ${pr.ip}`, ...pr.ports.map(p => `${p} — ${PORTS[p]?.[0] || INFO_PORTS[p] || 'otro servicio'}`)] });
+    if (!risky.length && !pr.vulns.length) add('ports_ok', { evidence: pr.ports.length ? `Puertos abiertos: ${pr.ports.join(', ')}` : `Shodan no tiene registros de la IP ${pr.ip}` });
+  }
 
   // ---------- 9. Subdominios ----------
   step('subdominios');
@@ -515,6 +594,27 @@ async function scan(inputUrl, onEvent = () => {}) {
   if (!blChecked) add('blacklist_unchecked');
   else if (!blListed) add('blacklist_ok', { evidence: [process.env.GSB_API_KEY && 'Google Safe Browsing', process.env.VT_API_KEY && 'VirusTotal'].filter(Boolean) });
 
+  // ---------- Privacidad ----------
+  step('privacidad');
+  const trackers = [...new Set(pages.flatMap(p => p.trackers))];
+  const hasPolicy = pages.some(p => p.privacyLink);
+  const hasCmp = pages.some(p => p.cmp);
+  const collects = forms.some(f => f.personal) || trackers.length > 0;
+  if (collects && !hasPolicy) add('no_privacy_policy', { evidence: [forms.some(f => f.personal) && 'Hay formularios que piden datos personales', trackers.length && `Rastreadores: ${trackers.join(', ')}`].filter(Boolean) });
+  if (trackers.length && !hasCmp) add('trackers_no_consent', { evidence: trackers });
+  if (trackers.length) add('trackers_info', { evidence: trackers });
+  if ((hasPolicy || !collects) && (hasCmp || !trackers.length)) add('privacy_ok', { evidence: [hasPolicy && 'Enlace a política de privacidad encontrado', hasCmp && 'Gestor de cookies detectado'].filter(Boolean) });
+
+  // ---------- Velocidad y SEO ----------
+  step('velocidad');
+  const ps = await psPromise;
+  const seoMain = pages[0]?.seo || null;
+  let sitemap = false;
+  try { const sm = await safeFetch(base + '/sitemap.xml', { timeout: 8000, maxBytes: 3000, insecure }); sitemap = sm.status === 200 && /<(urlset|sitemapindex)/i.test(text(sm)); } catch {}
+  if (!sitemap) { try { const sm = await safeFetch(base + '/sitemap_index.xml', { timeout: 8000, maxBytes: 3000, insecure }); sitemap = sm.status === 200 && /<(urlset|sitemapindex)/i.test(text(sm)); } catch {} }
+  const perf = { pagespeed: ps, seo: seoMain ? { ...seoMain, sitemap } : null };
+  if (ps.error) { const st = steps.find(x => x.id === 'velocidad'); st.note = ps.error; }
+
   // ---------- 11. Extras ----------
   step('extras');
   const [sec, robots] = await Promise.all([probe('/.well-known/security.txt', 4096), probe('/robots.txt', 16384)]);
@@ -530,7 +630,7 @@ async function scan(inputUrl, onEvent = () => {}) {
   const bundle = applyPlatform(findings, platform, dnsProv);
   const sum = summarize(findings);
   emit();
-  return { input: inputUrl, url: finalUrl, host: finalHost, root, scheme, ...sum, platform, dnsProvider: dnsProv, bundle, findings, steps, durationMs: Date.now() - started, scannedAt: new Date().toISOString() };
+  return { input: inputUrl, url: finalUrl, host: finalHost, root, scheme, ...sum, platform, dnsProvider: dnsProv, bundle, perf, pagesScanned: pages.length, findings, steps, durationMs: Date.now() - started, scannedAt: new Date().toISOString() };
 }
 
 module.exports = { scan, checkEmail, summarize, mkFinding, STEPS };

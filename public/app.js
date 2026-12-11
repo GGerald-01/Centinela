@@ -6,9 +6,10 @@ const ACT = (f) => !['ok', 'info'].includes(f.sev);
 const LOGO = '<svg viewBox="0 0 32 32"><path d="M16 2 4 7v8c0 7.5 5.1 13.4 12 15 6.9-1.6 12-7.5 12-15V7z" fill="#10b981"/><path d="m11 16 3.5 3.5L21.5 12" stroke="#04120c" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const AREAS = [
   ['Conexión segura (HTTPS)', '🔒', 'HTTPS'], ['Cabeceras de seguridad', '🛡️', 'Cabeceras'], ['Cookies y sesiones', '🍪', 'Cookies'],
-  ['Malware y código sospechoso', '🦠', 'Malware'], ['Archivos expuestos', '📁', 'Archivos'], ['Accesos y logins', '🔑', 'Accesos'],
-  ['WordPress / CMS', '🧩', 'CMS'], ['Software desactualizado', '⏳', 'Actualizaciones'], ['Correo y dominio', '✉️', 'Correo'],
-  ['Subdominios', '🌐', 'Subdominios'], ['Listas negras', '🚫', 'Listas negras'],
+  ['Malware y código sospechoso', '🦠', 'Malware'], ['Claves y código expuesto', '🗝️', 'Claves'], ['Archivos expuestos', '📁', 'Archivos'],
+  ['Accesos y logins', '🔑', 'Accesos y formularios'], ['WordPress / CMS', '🧩', 'CMS'], ['Software desactualizado', '⏳', 'Versiones y fallas'],
+  ['Puertos y servicios', '🔌', 'Puertos'], ['Correo y dominio', '✉️', 'Correo y dominio'], ['Subdominios', '🌐', 'Subdominios'],
+  ['Listas negras', '🚫', 'Listas negras y spam'], ['Privacidad y datos personales', '👁️', 'Privacidad'],
 ];
 const GLOSS = {
   'HTTPS': 'Versión cifrada de la web: lo que se envía no puede ser leído por terceros. Se ve como el candado del navegador.',
@@ -28,6 +29,11 @@ const GLOSS = {
   'iframes': 'Marcos que muestran otra página dentro de la página actual.',
   'plugins': 'Complementos que agregan funciones a WordPress. Son la causa más común de hackeos.',
   'JavaScript': 'El lenguaje que ejecuta el navegador para dar funciones a la página.',
+  'DKIM': 'Firma digital que demuestra que un correo realmente salió del dominio y no fue alterado.',
+  'MTA-STS': 'Regla que obliga a que los correos que recibe el dominio viajen cifrados.',
+  'CVE': 'Código público con que se registra una falla de seguridad conocida (por ejemplo CVE-2020-11022).',
+  'Shodan': 'Buscador que registra qué servicios tiene abiertos cada servidor de internet.',
+  'source maps': 'Archivos que permiten reconstruir el código fuente original de una aplicación web.',
   'XSS': 'Ataque que inyecta código malicioso en una página para robar sesiones o datos de los visitantes.',
 };
 let timers = [];
@@ -206,7 +212,7 @@ function viewLive(s, tab) {
     document.getElementById('lv-state').textContent = 'Analizando';
     document.getElementById('lv-steps').innerHTML = steps.map(x => {
       const icon = x.status === 'running' ? '<span class="spin"></span>' : x.status === 'done' ? (x.found ? `<span class="dot d-${x.worst}">${x.found}</span>` : '<span class="dot d-ok">✓</span>') : x.status === 'skipped' ? '<span class="dot d-skip">–</span>' : '<span class="dot d-pend"></span>';
-      const res = x.status === 'done' ? (x.found ? `<span class="res r-${x.worst}">${x.found} problema${x.found > 1 ? 's' : ''}</span>` : '<span class="res r-ok">Sin problemas</span>') : x.status === 'skipped' ? `<span class="res r-skip">${esc(x.note || 'No aplica')}</span>` : x.status === 'running' ? '<span class="res r-run">Revisando…</span>' : '';
+      const res = x.status === 'done' ? (x.found ? `<span class="res r-${x.worst}">${x.found} problema${x.found > 1 ? 's' : ''}</span>` : x.note ? `<span class="res r-ok">✓ ${esc(x.note)}</span>` : '<span class="res r-ok">Sin problemas</span>') : x.status === 'skipped' ? `<span class="res r-skip">${esc(x.note || 'No aplica')}</span>` : x.status === 'running' ? `<span class="res r-run">Revisando…${x.note ? ` (${esc(x.note)})` : ''}</span>` : '';
       return `<li class="st st-${x.status}">${icon}<div style="flex:1;min-width:0"><div class="st-l">${esc(x.label)}</div><div class="meta">${esc(x.desc)}</div></div>
         <div style="text-align:right">${res}${x.endedAt && x.startedAt ? `<div class="meta">${fmtSecs(x.endedAt - x.startedAt)}</div>` : ''}</div></li>`;
     }).join('');
@@ -258,7 +264,7 @@ function areaState(R, cat) {
   const act = fs.filter(ACT);
   if (act.length) { const worst = act.map(f => f.sev).sort((a, b) => SEV_ORDER.indexOf(a) - SEV_ORDER.indexOf(b))[0]; return { st: worst, txt: `${act.length} problema${act.length > 1 ? 's' : ''}`, n: act.length }; }
   if (fs.some(f => f.id === 'blacklist_unchecked')) return { st: 'skip', txt: 'No verificado', n: 0 };
-  const stepOf = { 'Correo y dominio': 'correo', 'Subdominios': 'subdominios' }[cat];
+  const stepOf = { 'Correo y dominio': 'correo', 'Subdominios': 'subdominios', 'Puertos y servicios': 'puertos' }[cat];
   const stp = stepOf && (R.steps || []).find(x => x.id === stepOf);
   if (stp && stp.status === 'skipped') return { st: 'skip', txt: 'No verificado', n: 0 };
   if (fs.some(f => f.managed)) return { st: 'ok', txt: 'Lo maneja la plataforma', n: 0 };
@@ -275,7 +281,7 @@ function renderResult(s, tab, animate = false) {
       ${gauge(R, animate)}
       <div style="flex:1;min-width:240px">
         <div class="row spread" style="align-items:flex-start"><div><h2 style="margin:0">${esc(R.host)}</h2>
-          <div class="meta">${s.client ? esc(s.client) + ' · ' : ''}${fmtDate(R.scannedAt)} · ${fmtSecs(R.durationMs)}</div>
+          <div class="meta">${s.client ? esc(s.client) + ' · ' : ''}${fmtDate(R.scannedAt)} · ${fmtSecs(R.durationMs)}${R.pagesScanned ? ` · ${R.pagesScanned} páginas revisadas` : ''}</div>
           ${R.platform?.label ? `<div class="chips" style="margin-top:6px">${R.platform.all.map(p => `<span class="chip">${esc({ nextjs: 'Next.js', vercel: 'Vercel', netlify: 'Netlify', cloudflare: 'Cloudflare', apache: 'Apache', nginx: 'Nginx', litespeed: 'LiteSpeed', iis: 'IIS', wix: 'Wix', shopify: 'Shopify', squarespace: 'Squarespace', webflow: 'Webflow' }[p] || p)}</span>`).join('')}${R.dnsProvider ? `<span class="chip">DNS: ${esc(R.dnsProvider)}</span>` : ''}</div>` : ''}</div>
           <div class="row"><button class="btn ghost sm" id="rescan">↻ Volver a analizar</button><button class="btn danger sm" id="del">Eliminar</button></div></div>
         <div class="sevbar">${['critica', 'alta', 'media', 'baja'].filter(v => R.counts[v]).map(v => `<i class="b-${v}" style="flex:${R.counts[v]}" title="${R.counts[v]} ${SEV[v]}"></i>`).join('') || '<i class="b-ok" style="flex:1"></i>'}</div>
@@ -285,6 +291,7 @@ function renderResult(s, tab, animate = false) {
     </div>
     <div class="row spread noprint" style="margin:20px 0 10px"><h3 style="margin:0">Áreas revisadas</h3><span class="meta">${okAreas} de ${areas.length} aprobadas</span></div>
     <div class="areas noprint">${areas.map((a, n) => `<button class="area a-${a.st}" data-cat="${esc(a.cat)}" style="animation-delay:${n * 35}ms"><span class="a-ic">${a.ic}</span><span class="a-t">${esc(a.short)}</span><span class="a-s">${a.st === 'ok' ? '✓ ' : ''}${esc(a.txt)}</span></button>`).join('')}</div>
+    ${perfPanel(R)}
     <div class="tabs noprint"><button class="tab ${tab === 'admin' ? 'on' : ''}" data-go="#/scan/${s.id}/admin">Panel admin · qué arreglar</button>
       <button class="tab ${tab === 'cliente' ? 'on' : ''}" data-go="#/scan/${s.id}/cliente">Informe para el cliente</button></div>
     <div id="body"></div>`);
@@ -316,6 +323,42 @@ async function compare(s) {
   } catch {}
 }
 
+// ---------- Velocidad y SEO ----------
+function ring(v, label, light = false) {
+  if (v == null) return `<div class="ring"><div class="ring-c" style="--p:0;--c:#475569"><b>–</b></div><span>${label}</span></div>`;
+  const c = v >= 90 ? '#10b981' : v >= 50 ? '#eab308' : '#ef4444';
+  return `<div class="ring ${light ? 'light' : ''}"><div class="ring-c" style="--p:${v};--c:${c}"><b>${v}</b></div><span>${label}</span></div>`;
+}
+function seoChecks(seo) {
+  if (!seo) return [];
+  return [
+    [!!seo.title && seo.title.length >= 10 && seo.title.length <= 65, `Título de la página${seo.title ? `: "${seo.title.slice(0, 60)}"` : ' ausente'}${seo.title && seo.title.length > 65 ? ' (muy largo)' : ''}`],
+    [seo.description.length >= 50, seo.description ? `Meta descripción (${seo.description.length} caracteres)` : 'Sin meta descripción (el texto que muestra Google)'],
+    [seo.h1 === 1, seo.h1 === 1 ? 'Un título principal (H1)' : `${seo.h1} títulos H1 (lo ideal es 1)`],
+    [!!seo.lang, seo.lang ? `Idioma declarado: ${seo.lang}` : 'No declara el idioma de la página'],
+    [seo.viewport, seo.viewport ? 'Adaptada a celulares (viewport)' : 'No declara adaptación a celulares'],
+    [seo.og, seo.og ? 'Vista previa para redes sociales (Open Graph)' : 'Sin vista previa para WhatsApp/redes (Open Graph)'],
+    [seo.sitemap, seo.sitemap ? 'Mapa del sitio (sitemap.xml)' : 'Sin sitemap.xml'],
+    [!!seo.canonical, seo.canonical ? 'URL canónica definida' : 'Sin URL canónica'],
+    [seo.noAlt === 0, seo.images ? `${seo.images - seo.noAlt} de ${seo.images} imágenes con texto alternativo` : 'Sin imágenes en la portada'],
+    [!seo.noindex, seo.noindex ? '⚠ La página está bloqueada para Google (noindex)' : 'Visible para buscadores'],
+  ];
+}
+function perfPanel(R, light = false) {
+  const P = R.perf; if (!P) return '';
+  const ps = P.pagespeed || {}; const checks = seoChecks(P.seo);
+  const okN = checks.filter(c => c[0]).length;
+  const m = ps.metrics || {};
+  const met = (k, l) => m[k] ? `<div class="met"><span>${l}</span><b class="${m[k].score >= .9 ? 'gd' : m[k].score >= .5 ? 'md' : 'bd'}">${esc(m[k].value)}</b></div>` : '';
+  return `<div class="${light ? 'perf-r' : 'card noprint perf'}" style="${light ? '' : 'margin-top:14px'}">
+    <div class="row spread"><h3 style="margin:0">⚡ Velocidad y SEO <span class="meta" style="font-weight:400">· no afecta la nota de seguridad</span></h3>${ps.field ? `<span class="chip">Usuarios reales: ${{ FAST: 'rápida', AVERAGE: 'promedio', SLOW: 'lenta' }[ps.field] || ps.field}</span>` : ''}</div>
+    ${ps.error ? `<p class="meta">${esc(ps.error)}</p>` : `<div class="rings">${ring(ps.scores?.performance, 'Velocidad (móvil)', light)}${ring(ps.scores?.seo, 'SEO', light)}${ring(ps.scores?.accessibility, 'Accesibilidad', light)}${ring(ps.scores?.bestPractices, 'Buenas prácticas', light)}</div>
+      <div class="mets">${met('lcp', 'Carga del contenido principal')}${met('fcp', 'Primer contenido visible')}${met('tbt', 'Tiempo bloqueado')}${met('cls', 'Estabilidad visual')}</div>
+      ${ps.opportunities?.length ? `<div class="lbl">Lo que más la haría más rápida</div><ul class="opps">${ps.opportunities.map(o => `<li>${esc(o.title)} <span class="meta">${esc(o.saving)}</span></li>`).join('')}</ul>` : ''}`}
+    ${checks.length ? `<div class="lbl">SEO básico · ${okN} de ${checks.length} en orden</div><ul class="seo">${checks.map(([ok, t]) => `<li class="${ok ? 'ok' : 'no'}">${ok ? '✓' : '✗'} ${esc(t)}</li>`).join('')}</ul>` : ''}
+  </div>`;
+}
+
 // ---------- Panel admin ----------
 function renderAdmin(s) {
   const R = s.result; const body = document.getElementById('body');
@@ -340,7 +383,7 @@ function renderAdmin(s) {
   const card = (f) => {
     const can = ACT(f); const isDone = !!s.checklist[f.key]; const isOpen = open.has(f.key);
     const pf = f.platformFix || [];
-    const isEmail = ['no_spf', 'spf_weak', 'no_dmarc', 'dmarc_none'].includes(f.id);
+    const isEmail = ['no_spf', 'spf_weak', 'no_dmarc', 'dmarc_none', 'dkim_missing', 'no_mta_sts'].includes(f.id);
     return `<div class="fx ${f.sev} ${isDone ? 'done' : ''} ${isOpen ? 'open' : ''}" data-card="${f.key}">
       <div class="fxh" data-tog="${f.key}">${can ? `<input type="checkbox" data-k="${f.key}" ${isDone ? 'checked' : ''} title="Marcar como arreglado">` : `<span class="dot d-${f.sev === 'ok' ? 'ok' : 'skip'}">${f.sev === 'ok' ? '✓' : 'i'}</span>`}
         <div style="flex:1;min-width:0"><div class="row" style="gap:8px"><span class="pill s-${f.sev}">${SEV[f.sev]}</span><span class="fxt">${gl(f.title)}</span></div>
@@ -475,6 +518,8 @@ function renderClient(s) {
         ${list.map(f => `<div class="ri ${sv}"><h3><span class="rpill rp-${sv}">${SEV[sv]}</span><span>${gl(f.title)}</span></h3><p>${gl(f.client)}</p></div>`).join('')}`).join('')}
 
       ${oks.length ? `<h2>Lo que está bien</h2><ul class="okl">${oks.map(f => `<li>✅ ${gl(f.title)}</li>`).join('')}</ul>` : ''}
+
+      ${R.perf ? `<h2>Velocidad y SEO</h2>${perfPanel(R, true)}` : ''}
 
       <h2>Recomendación</h2>
       <p style="font-size:14px">Corregir primero los puntos críticos y de prioridad alta, luego aplicar las mejoras restantes y repetir el análisis para confirmar que todo quedó resuelto. ${esc(st.offer || 'Podemos encargarnos de la corrección completa y entregar un nuevo informe al terminar.')}</p>

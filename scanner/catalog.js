@@ -14,6 +14,9 @@ const C = {
   email: 'Correo y dominio',
   subdomains: 'Subdominios',
   info: 'Información general',
+  secrets: 'Claves y código expuesto',
+  ports: 'Puertos y servicios',
+  privacy: 'Privacidad y datos personales',
 };
 
 const catalog = {
@@ -419,6 +422,157 @@ const catalog = {
     fix: 'robots.txt no protege nada: esas rutas deben protegerse con autenticación. Evitar listar rutas sensibles.',
   },
   tech_detected: { cat: C.info, sev: 'info', title: 'Tecnologías detectadas', client: 'Software identificado en la página.', fix: 'Mantener todo actualizado.' },
+
+  // ---------- CLAVES / CÓDIGO ----------
+  exposed_secret: {
+    cat: C.secrets, sev: 'critica', effort: 'medio',
+    title: 'Claves secretas visibles en el código público',
+    client: 'El código que descarga cualquier visitante contiene claves privadas de servicios (pagos, correo, nube). Con ellas un tercero puede usar esas cuentas a nombre de la empresa, cobrar, enviar correos o generar gastos.',
+    fix: '1) **Revocar y regenerar cada clave de inmediato** en el panel del servicio (Stripe, AWS, Mercado Pago, etc.): asumir que ya fue copiada.\n2) Sacar la clave del código del navegador: debe vivir solo en el servidor (variables de entorno) y el navegador debe pedirle al servidor que haga la operación.\n3) Next.js/React/Vite: solo las variables con prefijo `NEXT_PUBLIC_` / `VITE_` / `REACT_APP_` llegan al navegador; nunca pongas secretos con ese prefijo.\n4) Revisar el historial de uso del servicio por movimientos que no reconozcas.',
+  },
+  supabase_service_key: {
+    cat: C.secrets, sev: 'critica', effort: 'medio',
+    title: 'Clave "service_role" de Supabase expuesta',
+    client: 'La llave maestra de la base de datos está en el código público. Permite leer, modificar o borrar todos los datos, saltándose cualquier protección.',
+    fix: 'Regenerar las claves en Supabase → Project Settings → API (JWT secret). En el navegador solo debe usarse la clave `anon`, con Row Level Security activado en todas las tablas.',
+  },
+  google_api_key: {
+    cat: C.secrets, sev: 'baja', effort: 'bajo',
+    title: 'Clave de Google visible: verificar que esté restringida',
+    client: 'Las claves de Google Maps o Firebase suelen ir en el código del navegador, pero si no están restringidas, otros pueden usarlas y la cuenta paga el consumo.',
+    fix: 'En Google Cloud Console → APIs y servicios → Credenciales → la clave → "Restricciones de aplicación: sitios web (HTTP referrers)" con tu dominio, y "Restricciones de API" solo a las APIs que usas. Poner alertas de presupuesto.',
+  },
+  firebase_config: {
+    cat: C.secrets, sev: 'info',
+    title: 'Usa Firebase: revisar las reglas de seguridad',
+    client: 'La página usa Firebase. Su configuración pública es normal, pero la seguridad depende de las reglas de la base de datos.',
+    fix: 'En Firebase Console → Firestore/Realtime Database/Storage → Reglas: confirmar que no existan reglas `allow read, write: if true;` y que los datos exijan usuario autenticado. Usar App Check.',
+  },
+  source_maps: {
+    cat: C.secrets, sev: 'media', effort: 'bajo',
+    title: 'Código fuente original descargable (source maps)',
+    client: 'Se puede descargar el código fuente original de la aplicación, con comentarios y estructura interna. Facilita encontrar fallas y a veces incluye datos internos.',
+    fix: 'Desactivar los source maps en producción. Next.js: `productionBrowserSourceMaps: false` (por defecto). Vite: `build.sourcemap: false`. Webpack: `devtool: false`. O bloquear `*.map` en el servidor.',
+  },
+  secrets_ok: { cat: C.secrets, sev: 'ok', title: 'No se encontraron claves secretas en el código público' },
+
+  // ---------- FALLAS CONOCIDAS ----------
+  known_vulns: {
+    cat: C.outdated, sev: 'alta', effort: 'medio',
+    title: 'Versiones con vulnerabilidades públicas conocidas',
+    client: 'Algunos componentes de la página tienen fallas de seguridad documentadas públicamente. Los atacantes usan programas automáticos que buscan justamente estas versiones.',
+    fix: 'Actualizar cada componente de la lista a la versión indicada en "corregido en". Si un componente dice "sin parche", reemplazarlo o desactivarlo. Detalle de cada falla: buscar el código (CVE o GHSA) en https://wpscan.com o https://osv.dev.',
+  },
+  wpscan_unchecked: {
+    cat: C.outdated, sev: 'info',
+    title: 'Fallas conocidas de WordPress no verificadas',
+    client: 'No se consultó la base de vulnerabilidades de WordPress en este análisis.',
+    fix: 'Crear una cuenta gratuita en https://wpscan.com/register (25 consultas diarias) y agregar el token como variable `WPSCAN_API_TOKEN` en Railway. Los resultados se guardan 24 h para ahorrar consultas.',
+  },
+
+  // ---------- PUERTOS ----------
+  open_ports_risky: {
+    cat: C.ports, sev: 'alta', effort: 'medio',
+    title: 'Servicios sensibles expuestos a internet',
+    client: 'El servidor tiene abiertos servicios que no deberían ser accesibles desde internet (bases de datos, escritorio remoto, etc.). Son blancos frecuentes de robo de datos y ransomware.',
+    fix: 'Cerrar esos puertos en el firewall del servidor o del proveedor (permitir solo IPs de confianza o acceso por VPN). Ejemplo con UFW: `ufw deny 3306` / `ufw allow from TU.IP to any port 22`. Las bases de datos deben escuchar solo en `127.0.0.1` (MySQL: `bind-address = 127.0.0.1`).',
+  },
+  shodan_cves: {
+    cat: C.ports, sev: 'media', effort: 'medio',
+    title: 'Posibles vulnerabilidades en el software del servidor',
+    client: 'Según los datos públicos de Shodan, el software del servidor podría tener fallas conocidas. Es una estimación por versión que hay que confirmar.',
+    fix: 'Confirmar con el proveedor de hosting las versiones de Apache/Nginx/OpenSSH/PHP y actualizar el sistema (`apt update && apt upgrade`). En hosting compartido, consultar al soporte. Shodan deduce estas fallas por versión, así que pueden ser falsos positivos si el sistema aplica parches sin cambiar la versión.',
+  },
+  ports_info: { cat: C.ports, sev: 'info', title: 'Puertos abiertos según Shodan', client: 'Servicios visibles desde internet.', fix: 'Revisar que cada servicio abierto sea necesario.' },
+  ports_ok: { cat: C.ports, sev: 'ok', title: 'No hay servicios sensibles expuestos (según Shodan)' },
+
+  // ---------- SPAM ----------
+  spam_listed: {
+    cat: C.blacklist, sev: 'alta', effort: 'medio',
+    title: 'El dominio o el servidor de correo está en listas de spam',
+    client: 'El dominio o el servidor que envía sus correos aparece en listas antispam. Por eso los correos de la empresa pueden estar llegando a la carpeta de spam o siendo rechazados.',
+    fix: 'Buscar la causa (cuenta de correo hackeada enviando spam, formulario usado para spam, servidor compartido con otros clientes que hacen spam). Limpiar y luego pedir la eliminación: Spamhaus → https://check.spamhaus.org · SpamCop se borra solo en 24 h si cesa el spam. En hosting compartido, pedir al proveedor un cambio de IP de envío o usar un servicio de correo (Google Workspace, Microsoft 365).',
+  },
+  spam_unchecked: {
+    cat: C.blacklist, sev: 'info',
+    title: 'Algunas listas de spam no se pudieron consultar',
+    client: 'Algunas listas antispam no respondieron a la consulta.',
+    fix: 'Spamhaus bloquea consultas desde DNS públicos. Crear una clave gratuita en https://www.spamhaus.com/free-trial/sign-up-for-a-free-data-query-service-account/ y agregarla como `SPAMHAUS_DQS_KEY` en Railway.',
+  },
+  spam_ok: { cat: C.blacklist, sev: 'ok', title: 'No aparece en listas de spam' },
+
+  // ---------- DOMINIO ----------
+  domain_expired: {
+    cat: C.email, sev: 'critica', effort: 'bajo',
+    title: 'El dominio está vencido',
+    client: 'El dominio no fue renovado. La página y los correos pueden dejar de funcionar en cualquier momento y el dominio puede quedar libre para que otra persona lo registre.',
+    fix: 'Renovar de inmediato en el agente registrador (en .cl: https://www.nic.cl). En .cl hay 30 días de restauración pagando la tarifa correspondiente.',
+  },
+  domain_expiring: {
+    cat: C.email, sev: 'media', effort: 'bajo',
+    title: 'El dominio vence pronto',
+    client: 'Si el dominio no se renueva a tiempo, la página y el correo dejan de funcionar y otra persona podría registrarlo.',
+    fix: 'Renovar el dominio (idealmente por varios años) y activar la renovación automática en el registrador. Confirmar que el correo de contacto del dominio sea uno que se revise.',
+  },
+  domain_ok: { cat: C.email, sev: 'ok', title: 'El dominio está vigente' },
+
+  // ---------- CORREO EXTRA ----------
+  no_mx: {
+    cat: C.email, sev: 'info',
+    title: 'El dominio no recibe correo (sin registros MX)',
+    client: 'El dominio no tiene configurado un servidor de correo.',
+    fix: 'Si el dominio no envía correo, proteger igual contra suplantación con SPF `v=spf1 -all` y DMARC `v=DMARC1; p=reject`.',
+  },
+  dkim_missing: {
+    cat: C.email, sev: 'baja', effort: 'bajo',
+    title: 'No se encontró firma DKIM',
+    client: 'DKIM firma los correos para demostrar que son auténticos. Sin él, los correos legítimos tienen más riesgo de caer en spam. (Se revisan los nombres más comunes; podría existir con otro nombre.)',
+    fix: 'Activar DKIM en el proveedor de correo: Google Workspace → Admin → Apps → Gmail → Autenticar correo. Microsoft 365 → Defender → Políticas → DKIM. cPanel → Email Deliverability. Luego publicar el registro TXT que entregan.',
+  },
+  no_mta_sts: {
+    cat: C.email, sev: 'info',
+    title: 'Sin MTA-STS (cifrado obligatorio del correo)',
+    client: 'MTA-STS obliga a que los correos que recibe la empresa viajen cifrados. Es una protección avanzada recomendada.',
+    fix: 'Publicar TXT `_mta-sts.dominio.cl` con `v=STSv1; id=20260101` y el archivo `https://mta-sts.dominio.cl/.well-known/mta-sts.txt` con `version: STSv1`, `mode: enforce`, los `mx:` y `max_age: 604800`. Agregar también `_smtp._tls` TXT `v=TLSRPTv1; rua=mailto:tls@dominio.cl`.',
+  },
+
+  // ---------- FORMULARIOS ----------
+  form_http: {
+    cat: C.access, sev: 'alta', effort: 'bajo',
+    title: 'Formularios con datos personales enviados sin cifrar',
+    client: 'Hay formularios que envían datos de las personas (nombre, correo, teléfono, RUT) por una conexión sin cifrar.',
+    fix: 'Activar HTTPS en todo el sitio y cambiar el `action` de los formularios a https://.',
+  },
+  form_external: {
+    cat: C.access, sev: 'media', effort: 'bajo',
+    title: 'Formularios que envían datos a otros dominios',
+    client: 'Algunos formularios mandan la información que escriben los visitantes a un sitio externo. Puede ser un servicio legítimo (Mailchimp, HubSpot), pero si no es reconocido puede tratarse de un formulario alterado para robar datos.',
+    fix: 'Confirmar con el cliente que cada dominio de la lista es un servicio contratado. Si alguno no es reconocido, revisar el sitio como comprometido.',
+  },
+  form_no_captcha: {
+    cat: C.access, sev: 'baja', effort: 'bajo',
+    title: 'Formularios de contacto sin protección anti-spam',
+    client: 'Los formularios no tienen captcha ni protección visible: suelen recibir spam automatizado y pueden usarse para enviar correos masivos desde el servidor.',
+    fix: 'Agregar Cloudflare Turnstile o reCAPTCHA v3 (WordPress: plugin del formulario → integración; Contact Form 7 → Integración → Turnstile/reCAPTCHA) o un campo honeypot.',
+  },
+
+  // ---------- PRIVACIDAD ----------
+  no_privacy_policy: {
+    cat: C.privacy, sev: 'media', effort: 'bajo',
+    title: 'No se encontró política de privacidad',
+    client: 'La página recolecta datos personales (formularios o rastreadores) y no muestra una política de privacidad. La nueva Ley de Protección de Datos Personales (Ley 21.719, que según la Ley 21.855 comenzará a regir el 15 de octubre de 2027) exige informar qué datos se recolectan, para qué y cómo ejercer los derechos.',
+    fix: 'Publicar una página de política de privacidad enlazada en el pie de página y junto a cada formulario: responsable, datos que se recogen, finalidad, base legal, terceros con quien se comparten (Google, Meta, etc.), plazo de conservación y cómo ejercer los derechos (acceso, rectificación, supresión, oposición, portabilidad). Recomendado revisarla con un abogado.',
+  },
+  trackers_no_consent: {
+    cat: C.privacy, sev: 'media', effort: 'bajo',
+    title: 'Rastreadores de terceros sin aviso de cookies',
+    client: 'La página carga herramientas de seguimiento de terceros (por ejemplo, de Google, Meta o TikTok) sin pedir permiso ni avisar. Con la nueva ley de datos personales, este tratamiento debe informarse y en varios casos requiere consentimiento.',
+    fix: 'Instalar un gestor de consentimiento (CookieYes, Complianz o Cookiebot en WordPress; para Next.js: Cookiebot/CookieYes o Google Consent Mode v2) y configurar que los rastreadores se carguen solo después de aceptar.',
+  },
+  trackers_info: { cat: C.privacy, sev: 'info', title: 'Rastreadores de terceros detectados', client: 'Servicios externos que reciben datos de navegación de los visitantes.', fix: 'Mencionarlos en la política de privacidad.' },
+  privacy_ok: { cat: C.privacy, sev: 'ok', title: 'Política de privacidad y aviso de cookies presentes' },
+
+  crawl_info: { cat: C.info, sev: 'info', title: 'Páginas revisadas', client: 'Páginas internas analizadas.', fix: 'Se revisan hasta 40 páginas internas siguiendo los enlaces del sitio.' },
 };
 
 module.exports = { catalog, C };

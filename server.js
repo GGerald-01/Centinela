@@ -115,14 +115,14 @@ app.patch('/api/scans/:id', (req, res) => {
 });
 
 // Re-verificar solo SPF/DMARC (sin repetir todo el análisis)
-const EMAIL = ['no_spf', 'spf_weak', 'no_dmarc', 'dmarc_none', 'email_ok'];
+const EMAIL = ['no_spf', 'spf_weak', 'no_dmarc', 'dmarc_none', 'email_ok', 'no_mx', 'dkim_missing', 'no_mta_sts'];
 app.post('/api/scans/:id/recheck-email', async (req, res) => {
   const s = load(req.params.id); if (!s?.result) return res.status(404).json({ error: 'No existe' });
   const R = s.result;
   if (require('net').isIP(R.root)) return res.status(400).json({ error: 'No aplica para direcciones IP' });
   const fresh = [];
   let prov;
-  try { prov = await checkEmail(R.root, (id, extra) => fresh.push(mkFinding(id, extra))); }
+  try { prov = await checkEmail(R.root, (id, extra) => fresh.push(mkFinding(id, extra)), fresh); }
   catch (e) { return res.status(500).json({ error: 'No se pudo consultar el DNS: ' + e.message }); }
   const before = R.findings.filter(f => EMAIL.includes(f.id));
   for (const f of fresh) { const old = before.find(b => b.id === f.id); if (old) f.key = old.key; }
