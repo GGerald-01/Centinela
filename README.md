@@ -54,7 +54,18 @@ Cuando encuentra un archivo sensible expuesto, solo confirma que es accesible. *
 4. Para no perder el historial cuando Railway reinicie la app: **Settings → Volumes → New Volume** montado en `/app/data`.
 5. En **Settings → Networking → Generate Domain** obtienes la dirección de tu herramienta.
 
-## Usarlo en tu computador
+## Usarlo en tu computador (para sitios que bloquean servidores en la nube)
+
+Algunos hostings chilenos ignoran las conexiones desde servidores en la nube o de fuera de Chile. Para esos sitios, use Centinela en su computador:
+
+1. Instale Node.js (versión LTS) desde https://nodejs.org
+2. En GitHub: **Code → Download ZIP** y descomprímalo.
+3. Doble clic en `iniciar-windows.bat` (Windows) o `iniciar-mac.command` (Mac).
+4. Se abre http://localhost:3000. La contraseña es `local`.
+
+Para usar WPScan y PageSpeed en local, edite el archivo de inicio y pegue las claves en las líneas indicadas.
+
+### Desde la terminal
 
 ```
 npm install
