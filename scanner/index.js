@@ -32,6 +32,23 @@ const STEPS = [
 ];
 const ACTION = (f) => !['ok', 'info'].includes(f.sev);
 
+const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+// Traduce el error técnico de conexión a una explicación clara
+function explainConnError(errs, host) {
+  const codes = errs.map(e => String(e?.cause?.code || e?.cause?.errors?.[0]?.code || e?.cause?.name || e?.code || e?.name || e?.message || '') + ' ' + String(e?.cause?.message || ''));
+  const msgs = errs.map(e => String(e?.message || ''));
+  const has = (re) => codes.some(c => re.test(c)) || msgs.some(m => re.test(m));
+  const tail = ' Puede verificarlo abriendo la página desde su navegador.';
+  if (has(/privado|interno/i)) return 'La dirección apunta a una red interna o privada; por seguridad no se analiza.';
+  if (has(/ENOTFOUND|EAI_AGAIN|No resuelve/)) return `El dominio ${host} no existe o su DNS no responde (no se encontró la dirección del servidor).` + tail;
+  if (has(/ECONNREFUSED/)) return 'El servidor rechazó la conexión: la página puede estar caída o el servidor apagado.' + tail;
+  if (has(/ECONNRESET|UND_ERR_SOCKET|EPIPE|other side closed/i)) return 'El servidor cortó la conexión de inmediato. Lo más probable es que su firewall bloquee conexiones desde servidores en la nube o desde fuera de Chile (Centinela funciona en Railway, EE. UU.). Si la página abre bien desde su navegador, es eso: el hosting está filtrando el acceso.';
+  if (has(/Timeout|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|aborted/i)) return 'La página no respondió a tiempo (20 s). Puede estar caída, muy lenta, o su hosting puede estar ignorando conexiones desde servidores en la nube o desde fuera de Chile.' + tail;
+  if (has(/redirecciones/i)) return 'La página entra en un ciclo de redirecciones sin fin (error de configuración del sitio).';
+  if (has(/CERT|SSL|TLS|certificate/i)) return 'No se pudo establecer una conexión segura (problema con el certificado o el cifrado del servidor).';
+  return `No se pudo conectar con la página ni por HTTPS ni por HTTP (${[...new Set(codes)].slice(0, 3).join(', ') || 'error desconocido'}).` + tail;
+}
+
 function summarize(findings) {
   findings.sort((a, b) => SEV_ORDER.indexOf(a.sev) - SEV_ORDER.indexOf(b.sev));
   const counts = Object.fromEntries(SEV_ORDER.map(s => [s, findings.filter(f => f.sev === s).length]));
@@ -153,12 +170,21 @@ async function scan(inputUrl, onEvent = () => {}) {
   let main = null, scheme = 'https', certBad = false;
   const httpsUrl = `https://${host}${port}${u0.pathname}${u0.search}`;
   const httpUrl = `http://${host}${port}${u0.pathname}${u0.search}`;
-  try { main = await safeFetch(httpsUrl); } catch (e) {
+  const errs = [];
+  const attempt = async (url, opts = {}) => {
+    for (const ua of [undefined, BROWSER_UA]) {
+      try { return await safeFetch(url, { timeout: 20000, ...opts, ...(ua ? { headers: { 'User-Agent': ua } } : {}) }); }
+      catch (e) { errs.push(e); }
+    }
+    return null;
+  };
+  main = await attempt(httpsUrl);
+  if (!main) {
     const t = await tlsInfo(host, u0.port || 443);
-    if (!t.error) { certBad = true; try { main = await safeFetch(httpsUrl, { insecure: true }); } catch {} }
-    if (!main) { try { main = await safeFetch(httpUrl); scheme = 'http'; } catch {} }
+    if (!t.error) { certBad = true; main = await attempt(httpsUrl, { insecure: true }); }
+    if (!main) { main = await attempt(httpUrl); if (main) scheme = 'http'; }
   }
-  if (!main) throw new Error('No se pudo conectar con la página (ni por HTTPS ni por HTTP).');
+  if (!main) throw new Error(explainConnError(errs, host));
   if (main.url.startsWith('http://')) scheme = 'http';
   const finalUrl = main.url;
   const finalHost = hostOf(finalUrl);
